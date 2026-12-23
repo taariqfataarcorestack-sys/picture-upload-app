@@ -11,8 +11,6 @@ const previewImage = document.querySelector("#preview-image");
 const fileName = document.querySelector("#file-name");
 const fileSize = document.querySelector("#file-size");
 const errorMessage = document.querySelector("#error-message");
-const enhanceButton = document.querySelector("#enhance-button");
-const reEnhanceBtn = document.querySelector("#re-enhance-btn");
 const processingStatus = document.querySelector("#processing-status");
 const processingProgress = document.querySelector("#processing-progress");
 const processingSteps = document.querySelector("#processing-steps");
@@ -31,8 +29,6 @@ const splitHandle = document.querySelector("#split-handle");
 const splitRange = document.querySelector("#split-range");
 const viewSplitBtn = document.querySelector("#view-split-btn");
 const viewSideBtn = document.querySelector("#view-side-btn");
-const strengthButtons = [...document.querySelectorAll("[data-strength]")];
-const outputScaleButtons = [...document.querySelectorAll("[data-output-scale]")];
 const beforeImage = document.querySelector("#before-image");
 const afterImage = document.querySelector("#after-image");
 const finalEnhancedImage = document.querySelector("#final-enhanced-image");
@@ -56,8 +52,6 @@ let enhancedPngUrl = null;
 let currentFile = null;
 let selectionVersion = 0;
 let isProcessing = false;
-let selectedStrength = "1.0";
-let selectedOutputScale = "1x";
 let comparisonMode = "split";
 let revealRafId = null;
 
@@ -120,11 +114,8 @@ function revokeEnhancedUrls() {
   enhancedPngUrl = null;
 }
 
-function setActionButtonsBusy(busy) {
-  enhanceButton.disabled = busy || !currentFile;
-  enhanceButton.textContent = busy ? "Enhancing..." : "Enhance photo";
-  reEnhanceBtn.disabled = busy || !currentFile;
-  reEnhanceBtn.textContent = busy ? "Enhancing..." : "Re-enhance";
+function setActionButtonsBusy(_busy) {
+  // Autonomous pipeline runs automatically; no manual enhance/preset buttons to toggle.
 }
 
 function setLightboxVersion(version) {
@@ -300,8 +291,13 @@ function showImage(file) {
     fileSize.textContent = `${image.naturalWidth} × ${image.naturalHeight} px · ${sizeText}`;
     heroSplit.hidden = true;
     preview.hidden = false;
-    setProcessingStatus(isProcessing ? "Finishing the previous photo first." : "");
     window.scrollTo({ top: 0, behavior: reducedMotion ? "auto" : "smooth" });
+    // Automatically run the adaptive 6-stage computational pipeline (zero manual options)
+    if (!isProcessing) {
+      applyEnhancement({ scrollToResult: true });
+    } else {
+      setProcessingStatus("Finishing the previous photo first — drop again once complete.");
+    }
   };
   image.onerror = () => {
     URL.revokeObjectURL(imageUrl);
@@ -347,31 +343,13 @@ async function readServiceError(response) {
   return `Service returned HTTP ${response.status}.`;
 }
 
-function strengthLabel(val) {
-  if (val === "0.65") return "Subtle";
-  if (val === "1.4") return "Vivid";
-  return "Balanced";
-}
-
-function syncStrengthButtons(strengthValue) {
-  selectedStrength = String(strengthValue);
-  strengthButtons.forEach((btn) => {
-    btn.setAttribute("aria-pressed", btn.dataset.strength === selectedStrength ? "true" : "false");
-  });
-}
-
-function syncOutputScaleButtons(scaleValue) {
-  selectedOutputScale = scaleValue === "4k" || scaleValue === "2x" ? scaleValue : "1x";
-  outputScaleButtons.forEach((btn) => {
-    btn.setAttribute("aria-pressed", btn.dataset.outputScale === selectedOutputScale ? "true" : "false");
-  });
+function applyEnhancementStartMessage() {
+  return "Diagnosing scene exposure, warmth & optical sharpness...";
 }
 
 async function applyEnhancement({ scrollToResult = true } = {}) {
   if (!currentFile || isProcessing) return;
   const runVersion = selectionVersion;
-  const usedStrength = selectedStrength;
-  const usedScale = selectedOutputScale;
   const isRefresh = !comparison.hidden && Boolean(enhancedImageUrl);
   isProcessing = true;
   setActionButtonsBusy(true);
@@ -383,7 +361,7 @@ async function applyEnhancement({ scrollToResult = true } = {}) {
   }
   processingSteps.hidden = false;
   resetProcessingSteps();
-  setProcessingStatus(`Running ${strengthLabel(usedStrength)} preset...`, "indeterminate");
+  setProcessingStatus(applyEnhancementStartMessage(), "indeterminate");
 
   const temporaryUrls = [];
   const requestId = createRequestId();
@@ -395,8 +373,6 @@ async function applyEnhancement({ scrollToResult = true } = {}) {
   try {
     const formData = new FormData();
     formData.append("file", currentFile, currentFile.name);
-    formData.append("strength", usedStrength);
-    formData.append("outputScale", usedScale);
 
     let response;
     try {
@@ -422,6 +398,7 @@ async function applyEnhancement({ scrollToResult = true } = {}) {
     const origWidth = response.headers.get("X-Original-Width");
     const origHeight = response.headers.get("X-Original-Height");
     const outScale = response.headers.get("X-Output-Scale") || "1x";
+    const autoSummary = response.headers.get("X-Auto-Summary");
     const meanChange = response.headers.get("X-Mean-Absolute-Pixel-Change");
     const changedPixels = response.headers.get("X-Changed-Pixels-Percent");
 
@@ -456,14 +433,14 @@ async function applyEnhancement({ scrollToResult = true } = {}) {
     downloadJpegLink.download = `${baseName}-enhanced.jpg`;
 
     const parts = [];
+    if (autoSummary) parts.push(autoSummary);
     if (width && height) {
       if (outScale !== "1x" && origWidth && origHeight && (origWidth !== width || origHeight !== height)) {
-        parts.push(`${origWidth}×${origHeight} → ${width}×${height} px (${outScale.toUpperCase()})`);
+        parts.push(`${origWidth}×${origHeight} → ${width}×${height} px`);
       } else {
         parts.push(`${width} × ${height} px`);
       }
     }
-    parts.push(`${strengthLabel(usedStrength)} preset`);
     if (meanChange !== null) parts.push(`Avg tone shift ${meanChange}/255`);
     if (changedPixels !== null) parts.push(`${changedPixels}% pixels refined`);
     resultMetrics.textContent = parts.join(" · ");
@@ -500,26 +477,6 @@ headerUploadBtn.addEventListener("click", openPicker);
 chooseButton.addEventListener("click", openPicker);
 changeButton.addEventListener("click", openPicker);
 enhanceAnotherBtn.addEventListener("click", openPicker);
-enhanceButton.addEventListener("click", () => applyEnhancement({ scrollToResult: true }));
-reEnhanceBtn.addEventListener("click", () => applyEnhancement({ scrollToResult: false }));
-
-strengthButtons.forEach((button) => {
-  button.addEventListener("click", () => {
-    syncStrengthButtons(button.dataset.strength);
-    if (currentFile && !comparison.hidden && !isProcessing) {
-      applyEnhancement({ scrollToResult: false });
-    }
-  });
-});
-
-outputScaleButtons.forEach((button) => {
-  button.addEventListener("click", () => {
-    syncOutputScaleButtons(button.dataset.outputScale);
-    if (currentFile && !comparison.hidden && !isProcessing) {
-      applyEnhancement({ scrollToResult: false });
-    }
-  });
-});
 
 splitRange.addEventListener("input", () => {
   cancelRevealSweep();

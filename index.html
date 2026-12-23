@@ -156,6 +156,29 @@
 
     .nav-link:hover { color: var(--ink); }
     .nav-link:hover::after { transform: scaleX(1); }
+    .nav-link[aria-current="page"] { color: var(--ink); font-weight: 600; }
+    .nav-link[aria-current="page"]::after { transform: scaleX(1); }
+
+    .mobile-site-tabs {
+      display: none;
+      border-top: 1px solid var(--line);
+      overflow-x: auto;
+      -webkit-overflow-scrolling: touch;
+      scrollbar-width: none;
+      background: rgba(18, 20, 26, 0.94);
+      padding: 0 12px;
+      gap: 6px;
+    }
+
+    .mobile-site-tabs::-webkit-scrollbar { display: none; }
+
+    .mobile-site-tabs .nav-link {
+      height: 40px;
+      display: inline-flex;
+      align-items: center;
+      padding: 0 10px;
+      font-size: 0.82rem;
+    }
 
     .btn {
       display: inline-flex;
@@ -1192,9 +1215,12 @@
       .drop-zone { min-height: 320px; }
     }
 
-    @media (max-width: 640px) {
-      .topbar { gap: 16px; height: 60px; }
+    @media (max-width: 767px) {
+      .topbar { gap: 12px; height: auto; flex-wrap: wrap; padding: 0; }
+      .topbar > .wordmark { margin-left: 16px; height: 54px; display: inline-flex; align-items: center; }
+      .topbar > .btn { margin-right: 16px; }
       .topbar-nav { display: none; }
+      .mobile-site-tabs { display: flex; width: 100%; }
       .overview-grid,
       .comparison-grid { grid-template-columns: 1fr; }
       .final-actions .btn { flex: 1 1 auto; }
@@ -1218,11 +1244,13 @@
   </div>
 
   <header class="topbar">
-    <a class="wordmark" href="#studio">Picture Studio</a>
+    <a class="wordmark" href="/">Picture Studio</a>
     <nav class="topbar-nav" aria-label="Primary navigation">
-      <a class="nav-link" href="#studio">Studio</a>
-      <a class="nav-link" href="#pipeline">Pipeline</a>
-      <a class="nav-link" href="#comparison">Results</a>
+      <a class="nav-link" href="/" aria-current="page">Studio</a>
+      <a class="nav-link" href="/optics-lab/pipeline">Pipeline Flow</a>
+      <a class="nav-link" href="/optics-lab/routing">Mode Routing</a>
+      <a class="nav-link" href="/optics-lab/lab">Live Lab</a>
+      <a class="nav-link" href="/optics-lab/blueprint">Blueprint</a>
     </nav>
     <button class="btn btn-primary" id="header-upload-btn" type="button">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -1231,6 +1259,13 @@
       </svg>
       Upload photo
     </button>
+    <nav class="mobile-site-tabs" aria-label="Mobile navigation">
+      <a class="nav-link" href="/" aria-current="page">Studio</a>
+      <a class="nav-link" href="/optics-lab/pipeline">Pipeline Flow</a>
+      <a class="nav-link" href="/optics-lab/routing">Mode Routing</a>
+      <a class="nav-link" href="/optics-lab/lab">Live Lab</a>
+      <a class="nav-link" href="/optics-lab/blueprint">Blueprint</a>
+    </nav>
   </header>
 
   <main class="shell" id="studio">
@@ -1239,11 +1274,12 @@
     <!-- Initial Editorial Split Hero -->
     <section class="hero-split" id="hero-split">
       <div class="hero-copy">
-        <span class="kicker">Free local neural photo enhancer</span>
-        <h1>Bring flat photos into <em>focus.</em></h1>
+        <span class="kicker">Autonomous computational darkroom</span>
+        <h1>Drop a photo. We handle the <em>optics.</em></h1>
         <p class="hero-lead">
-          Drop in any photo for local Zero-DCE++ low-light recovery, Retinexformer FiveK color retouching,
-          SegFormer sky and subject masking, and Real-ESRGAN 2× / 4K upscaling — 100% free and private.
+          No sliders or guessing. Drop any photo and the engine automatically diagnoses exposure, lighting warmth,
+          noise, foliage, skin, and sharpness — applying Local Laplacian tone mapping, edge-guided SegFormer masks,
+          OkLab/AgX highlight roll-off, and gated Real-ESRGAN recovery.
         </p>
         <div class="hero-actions">
           <button class="btn btn-primary btn-lg" id="choose-button" type="button">
@@ -1253,14 +1289,14 @@
             </svg>
             Choose a photo
           </button>
-          <a class="btn btn-secondary btn-lg" href="#pipeline">See how it works</a>
+          <a class="btn btn-secondary btn-lg" href="/optics-lab/pipeline">Inspect Optics Lab</a>
         </div>
         <div class="meta-strip" aria-label="Supported image formats and limits">
           <span>JPG</span><span class="meta-sep" aria-hidden="true">·</span>
           <span>PNG</span><span class="meta-sep" aria-hidden="true">·</span>
           <span>GIF</span><span class="meta-sep" aria-hidden="true">·</span>
           <span>WebP</span><span class="meta-sep" aria-hidden="true">·</span>
-          <span>Up to 50 MB / 24 MP</span>
+          <span>Zero options · Auto-tuned per photo</span>
         </div>
         <p class="error-msg" id="error-message" role="alert" aria-live="polite"></p>
       </div>
@@ -1312,44 +1348,23 @@
       </div>
 
       <aside class="control-rail" id="enhancement-panel" aria-labelledby="enhancement-heading">
-        <h2 class="control-heading" id="enhancement-heading">Enhance photo</h2>
-        <p class="control-desc">Choose an intensity and run all six darkroom processing stages. Your original remains untouched.</p>
-
-        <div class="control-group">
-          <span class="control-label">Enhancement strength</span>
-          <div class="segmented-control" role="group" aria-label="Enhancement strength">
-            <button class="segment-btn" type="button" data-strength="0.65" aria-pressed="false">Subtle</button>
-            <button class="segment-btn" type="button" data-strength="1.0" aria-pressed="true">Balanced</button>
-            <button class="segment-btn" type="button" data-strength="1.4" aria-pressed="false">Vivid</button>
-          </div>
-        </div>
-
-        <div class="control-group">
-          <span class="control-label">Output resolution &amp; neural upscale</span>
-          <div class="segmented-control" role="group" aria-label="Output resolution">
-            <button class="segment-btn" type="button" data-output-scale="1x" aria-pressed="true">Original</button>
-            <button class="segment-btn" type="button" data-output-scale="2x" aria-pressed="false">2× Crisp</button>
-            <button class="segment-btn" type="button" data-output-scale="4k" aria-pressed="false">4K Ultra</button>
-          </div>
-        </div>
+        <h2 class="control-heading" id="enhancement-heading">Automatic processing</h2>
+        <p class="control-desc">Every stage calibrates dynamically from your photo's exposure, lighting warmth, noise, subject masks, and optical sharpness. No manual presets required.</p>
 
         <div class="enhance-cta-row">
-          <button class="btn btn-primary btn-lg" id="enhance-button" type="button">
-            Enhance photo
-          </button>
           <progress class="processing-progress" id="processing-progress" max="100" value="0" aria-label="Enhancement progress" hidden></progress>
           <p class="processing-status" id="processing-status" role="status" aria-live="polite"></p>
         </div>
 
-        <ol class="processing-steps" id="processing-steps" aria-label="Six neural image-processing stages" hidden>
+        <ol class="processing-steps" id="processing-steps" aria-label="Six adaptive image-processing stages" hidden>
           <li class="processing-step" data-step="exposure" data-status="pending">
             <span class="step-indicator" aria-hidden="true">
               <span class="step-num">1</span>
               <svg class="step-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 4 4L19 6"></path></svg>
             </span>
             <span class="step-copy">
-              <span class="step-label">Zero-DCE++ low-light &amp; WB</span>
-              <span class="step-detail">Neural shadow curves for dark scenes</span>
+              <span class="step-label">Scene diagnosis, ambient WB &amp; Zero-DCE++</span>
+              <span class="step-detail">Preserves warm ambiance; lifts only dark scenes</span>
             </span>
             <span class="step-meta"><span class="step-status">Waiting</span><span class="step-progress"></span></span>
           </li>
@@ -1359,8 +1374,8 @@
               <svg class="step-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 4 4L19 6"></path></svg>
             </span>
             <span class="step-copy">
-              <span class="step-label">Chroma-first denoise</span>
-              <span class="step-detail">Overlapped 256px color-noise cleanup</span>
+              <span class="step-label">Chroma-first denoise &amp; grain floor</span>
+              <span class="step-detail">Removes color speckles without waxy smoothing</span>
             </span>
             <span class="step-meta"><span class="step-status">Waiting</span><span class="step-progress"></span></span>
           </li>
@@ -1370,8 +1385,8 @@
               <svg class="step-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 4 4L19 6"></path></svg>
             </span>
             <span class="step-copy">
-              <span class="step-label">Retinexformer FiveK retouch</span>
-              <span class="step-detail">Pro exposure &amp; color residual transfer</span>
+              <span class="step-label">Retinexformer &amp; Local Laplacian LTM</span>
+              <span class="step-detail">Halo-clamped contrast with filmic shadows</span>
             </span>
             <span class="step-meta"><span class="step-status">Waiting</span><span class="step-progress"></span></span>
           </li>
@@ -1381,8 +1396,8 @@
               <svg class="step-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 4 4L19 6"></path></svg>
             </span>
             <span class="step-copy">
-              <span class="step-label">SegFormer scene &amp; skin masks</span>
-              <span class="step-detail">Protects portraits and deepens skies</span>
+              <span class="step-label">SegFormer edge-guided masks</span>
+              <span class="step-detail">Isolates sky, skin &amp; foliage without hair halos</span>
             </span>
             <span class="step-meta"><span class="step-status">Waiting</span><span class="step-progress"></span></span>
           </li>
@@ -1392,8 +1407,8 @@
               <svg class="step-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 4 4L19 6"></path></svg>
             </span>
             <span class="step-copy">
-              <span class="step-label">Real-ESRGAN restore / upscale</span>
-              <span class="step-detail">Tiled 2× / 4K neural super-resolution</span>
+              <span class="step-label">Auto Real-ESRGAN detail gating</span>
+              <span class="step-detail">Restores soft/low-res shots; skips sharp native</span>
             </span>
             <span class="step-meta"><span class="step-status">Waiting</span><span class="step-progress"></span></span>
           </li>
@@ -1403,8 +1418,8 @@
               <svg class="step-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 4 4L19 6"></path></svg>
             </span>
             <span class="step-copy">
-              <span class="step-label">Gamut-safe finish &amp; export</span>
-              <span class="step-detail">sRGB gamut guard &amp; Bayer dithering</span>
+              <span class="step-label">OkLab/AgX roll-off &amp; 4:4:4 export</span>
+              <span class="step-detail">Neon-safe highlight roll-off &amp; Bayer dithering</span>
             </span>
             <span class="step-meta"><span class="step-status">Waiting</span><span class="step-progress"></span></span>
           </li>
@@ -1416,25 +1431,14 @@
     <section class="result-showcase" id="comparison" aria-labelledby="comparison-heading" hidden>
       <div class="result-header">
         <div>
-          <h2 class="result-title" id="comparison-heading">Light, <em>restored.</em></h2>
+          <h2 class="result-title" id="comparison-heading">Optically <em>balanced.</em></h2>
           <p class="result-metrics" id="result-metrics"></p>
         </div>
         <div class="result-controls">
-          <div class="segmented-control segmented-control-compact" role="group" aria-label="Result strength preset">
-            <button class="segment-btn" type="button" data-strength="0.65" aria-pressed="false">Subtle</button>
-            <button class="segment-btn" type="button" data-strength="1.0" aria-pressed="true">Balanced</button>
-            <button class="segment-btn" type="button" data-strength="1.4" aria-pressed="false">Vivid</button>
-          </div>
-          <div class="segmented-control segmented-control-compact" role="group" aria-label="Result output resolution">
-            <button class="segment-btn" type="button" data-output-scale="1x" aria-pressed="true">1×</button>
-            <button class="segment-btn" type="button" data-output-scale="2x" aria-pressed="false">2×</button>
-            <button class="segment-btn" type="button" data-output-scale="4k" aria-pressed="false">4K</button>
-          </div>
           <div class="segmented-control segmented-control-compact" role="group" aria-label="Comparison view">
             <button class="segment-btn" id="view-split-btn" type="button" aria-pressed="true">Slider</button>
             <button class="segment-btn" id="view-side-btn" type="button" aria-pressed="false">Side by side</button>
           </div>
-          <button class="btn btn-secondary" id="re-enhance-btn" type="button">Re-enhance</button>
         </div>
       </div>
 
@@ -1507,44 +1511,44 @@
 
     <!-- Six-Stage Overview -->
     <section class="pipeline-overview" id="pipeline" aria-labelledby="pipeline-heading">
-      <p class="section-kicker" id="pipeline-heading">Six-stage local neural pipeline (~16 MB ONNX stack)</p>
+      <p class="section-kicker" id="pipeline-heading">Autonomous six-stage computational pipeline</p>
       <div class="overview-grid">
         <div class="overview-item">
           <span class="overview-index">01</span>
-          <h3 class="overview-title">Zero-DCE++ low-light</h3>
-          <p class="overview-desc">Applies neural illumination curves only on dark photos alongside neutral-only white balance.</p>
+          <h3 class="overview-title">Ambient WB &amp; Zero-DCE++</h3>
+          <p class="overview-desc">Diagnoses scene exposure and golden/tungsten warmth automatically, keeping atmosphere intact.</p>
         </div>
         <div class="overview-item">
           <span class="overview-index">02</span>
-          <h3 class="overview-title">Chroma-first denoise</h3>
-          <p class="overview-desc">Cleans shadow color speckles across overlapped 256px tiles while preserving sharp luminance texture.</p>
+          <h3 class="overview-title">Chroma denoise &amp; grain floor</h3>
+          <p class="overview-desc">Strips shadow color speckles in overlapped tiles while keeping organic micro-texture alive.</p>
         </div>
         <div class="overview-item">
           <span class="overview-index">03</span>
-          <h3 class="overview-title">Retinexformer FiveK</h3>
-          <p class="overview-desc">Trained on pro photographer retouches to deliver natural tone, dynamic range, and rich color at full resolution.</p>
+          <h3 class="overview-title">Local Laplacian + Retinex</h3>
+          <p class="overview-desc">Multi-scale halo-clamped tone mapping anchors deep blacks instead of flat Smart HDR lift.</p>
         </div>
         <div class="overview-item">
           <span class="overview-index">04</span>
-          <h3 class="overview-title">SegFormer scene masks</h3>
-          <p class="overview-desc">Isolates sky and people so skies deepen naturally while portraits keep flattering skin tones.</p>
+          <h3 class="overview-title">Edge-guided SegFormer</h3>
+          <p class="overview-desc">Softly mattes sky, people, skin, and foliage to prevent hair halos and crunchy leaves.</p>
         </div>
         <div class="overview-item">
           <span class="overview-index">05</span>
-          <h3 class="overview-title">Real-ESRGAN 2× / 4K</h3>
-          <p class="overview-desc">Optional tiled 4× super-resolution exports razor-sharp 2× or up to 3840px 4K images locally.</p>
+          <h3 class="overview-title">Auto Real-ESRGAN gating</h3>
+          <p class="overview-desc">Restores or 2× upscales soft/low-res inputs automatically while leaving sharp originals pure.</p>
         </div>
         <div class="overview-item">
           <span class="overview-index">06</span>
-          <h3 class="overview-title">Gamut-safe finish</h3>
-          <p class="overview-desc">Mathematical sRGB gamut protection and 8×8 Bayer dithering export a clean quality-96 JPEG.</p>
+          <h3 class="overview-title">OkLab/AgX &amp; 4:4:4 finish</h3>
+          <p class="overview-desc">Perceptual highlight roll-off stops neon hue skew; Bayer dither exports clean 4:4:4 JPEG.</p>
         </div>
       </div>
     </section>
   </main>
 
   <footer class="footer">
-    <span>Picture Studio</span>
+    <span>Picture Studio · <a href="/optics-lab/pipeline" style="color:var(--amber);text-decoration:none;font-weight:500;">Open Optics Lab</a></span>
     <span>Photos are processed in memory and never stored.</span>
   </footer>
 

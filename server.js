@@ -8,7 +8,6 @@ import {
   ImageTooLargeError,
   MAX_IMAGE_PIXELS,
   UnsupportedImageError,
-  clampStrength,
   enhanceImage,
   getModelAvailability,
   hasSceneModel,
@@ -25,12 +24,12 @@ const MAX_PROGRESS_RECORDS = 32;
 const REQUEST_ID_RE = /^[a-fA-F0-9]{32}$/;
 
 const PROCESSING_STEPS = [
-  { id: "exposure", label: "Zero-DCE++ low-light & WB" },
-  { id: "denoise", label: "Chroma-first denoise" },
-  { id: "retinex", label: "Retinexformer FiveK retouch" },
-  { id: "masks", label: "SegFormer scene & skin masks" },
-  { id: "detail", label: "Real-ESRGAN restore / upscale" },
-  { id: "finish", label: "Gamut-safe finish & export" },
+  { id: "exposure", label: "Scene diagnosis, ambient WB & Zero-DCE++" },
+  { id: "denoise", label: "Chroma-first denoise & grain floor" },
+  { id: "retinex", label: "Retinexformer & Local Laplacian LTM" },
+  { id: "masks", label: "SegFormer edge-guided masks" },
+  { id: "detail", label: "Auto Real-ESRGAN detail gating" },
+  { id: "finish", label: "OkLab/AgX roll-off & 4:4:4 export" },
 ];
 
 const progressRecords = new Map();
@@ -128,6 +127,15 @@ app.get("/frontend.js", (_req, res) => {
   res.type("text/javascript").sendFile(path.join(__dirname, "frontend.js"));
 });
 
+app.use(express.static(path.join(__dirname, "public")));
+
+app.get(
+  ["/optics-lab", "/optics-lab/", "/optics-lab/pipeline", "/optics-lab/routing", "/optics-lab/lab", "/optics-lab/blueprint"],
+  (_req, res) => {
+    res.sendFile(path.join(__dirname, "public", "optics-lab", "index.html"));
+  },
+);
+
 app.get("/api/health", (_req, res) => {
   res.json({
     status: "ok",
@@ -180,12 +188,6 @@ app.post("/api/enhance", (req, res) => {
       return res.status(415).json({ detail: "Choose a supported image file." });
     }
 
-    const strength = clampStrength(req.body?.strength);
-    const detailBoostRaw = String(req.body?.detailBoost ?? "").toLowerCase();
-    const detailBoost = detailBoostRaw === "true" || detailBoostRaw === "1";
-    const scaleRaw = String(req.body?.outputScale ?? "1x").toLowerCase();
-    const outputScale = scaleRaw === "4k" || scaleRaw === "2x" ? scaleRaw : "1x";
-
     try {
       const result = await runInProcessingSlot(async () => {
         updateProgress(requestId, { state: "processing" });
@@ -195,7 +197,6 @@ app.post("/api/enhance", (req, res) => {
           (stage, status, percent = null) => {
             updateProgress(requestId, { stage, status, percent });
           },
-          { strength, detailBoost, outputScale },
         );
       });
 
@@ -215,6 +216,10 @@ app.post("/api/enhance", (req, res) => {
         "X-Changed-Pixels-Percent": result.changedPixelsPercent.toFixed(2),
         "X-Enhancement-Strength": result.strength.toFixed(2),
         "X-Detail-Boost-Applied": result.detailBoostApplied ? "true" : "false",
+        "X-Scene-Profile": result.sceneProfile,
+        "X-Profile-Label": result.profileLabel,
+        "X-Upscale-Decision": result.upscaleDecision,
+        "X-Auto-Summary": result.autoSummary,
       });
       return res.send(result.data);
     } catch (error) {

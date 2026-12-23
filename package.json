@@ -6,8 +6,9 @@
   "scripts": {
     "dev": "node server.js",
     "start": "node server.js",
-    "build": "node --check server.js && node --check imageProcessor.js && node --check frontend.js",
-    "lint": "node --check server.js && node --check imageProcessor.js && node --check frontend.js"
+    "build": "node --check server.js && node --check imageProcessor.js && node --check frontend.js && node --check public/optics-lab/app.js && node --check public/optics-lab/data/pipelineData.js && node --check public/optics-lab/utils/imagePipeline.js && node --check public/optics-lab/utils/blueprintCalc.js",
+    "lint": "node --check server.js && node --check imageProcessor.js && node --check frontend.js && node --check public/optics-lab/app.js && node --check public/optics-lab/data/pipelineData.js && node --check public/optics-lab/utils/imagePipeline.js && node --check public/optics-lab/utils/blueprintCalc.js",
+    "test": "node --test public/optics-lab/utils/pipeline.test.js"
   },
   "dependencies": {
     "express": "^5.3.0",
