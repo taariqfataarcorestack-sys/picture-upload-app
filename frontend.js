@@ -32,6 +32,7 @@ const splitRange = document.querySelector("#split-range");
 const viewSplitBtn = document.querySelector("#view-split-btn");
 const viewSideBtn = document.querySelector("#view-side-btn");
 const strengthButtons = [...document.querySelectorAll("[data-strength]")];
+const detailBoostButtons = [...document.querySelectorAll("[data-detail-boost]")];
 const beforeImage = document.querySelector("#before-image");
 const afterImage = document.querySelector("#after-image");
 const finalEnhancedImage = document.querySelector("#final-enhanced-image");
@@ -56,6 +57,7 @@ let currentFile = null;
 let selectionVersion = 0;
 let isProcessing = false;
 let selectedStrength = "1.0";
+let detailBoost = false;
 let comparisonMode = "split";
 let revealRafId = null;
 
@@ -358,10 +360,19 @@ function syncStrengthButtons(strengthValue) {
   });
 }
 
+function syncDetailBoostButtons(enabled) {
+  detailBoost = Boolean(enabled);
+  const target = detailBoost ? "true" : "false";
+  detailBoostButtons.forEach((btn) => {
+    btn.setAttribute("aria-pressed", btn.dataset.detailBoost === target ? "true" : "false");
+  });
+}
+
 async function applyEnhancement({ scrollToResult = true } = {}) {
   if (!currentFile || isProcessing) return;
   const runVersion = selectionVersion;
   const usedStrength = selectedStrength;
+  const usedDetailBoost = detailBoost;
   const isRefresh = !comparison.hidden && Boolean(enhancedImageUrl);
   isProcessing = true;
   setActionButtonsBusy(true);
@@ -386,6 +397,7 @@ async function applyEnhancement({ scrollToResult = true } = {}) {
     const formData = new FormData();
     formData.append("file", currentFile, currentFile.name);
     formData.append("strength", usedStrength);
+    formData.append("detailBoost", usedDetailBoost ? "true" : "false");
 
     let response;
     try {
@@ -410,6 +422,7 @@ async function applyEnhancement({ scrollToResult = true } = {}) {
     const height = response.headers.get("X-Image-Height");
     const meanChange = response.headers.get("X-Mean-Absolute-Pixel-Change");
     const changedPixels = response.headers.get("X-Changed-Pixels-Percent");
+    const detailApplied = response.headers.get("X-Detail-Boost-Applied") === "true";
 
     const jpegBlob = await response.blob();
     if (runVersion !== selectionVersion) return;
@@ -444,6 +457,7 @@ async function applyEnhancement({ scrollToResult = true } = {}) {
     const parts = [];
     if (width && height) parts.push(`${width} × ${height} px`);
     parts.push(`${strengthLabel(usedStrength)} preset`);
+    if (detailApplied) parts.push("Detail+ ON");
     if (meanChange !== null) parts.push(`Avg tone shift ${meanChange}/255`);
     if (changedPixels !== null) parts.push(`${changedPixels}% pixels refined`);
     resultMetrics.textContent = parts.join(" · ");
@@ -485,9 +499,16 @@ reEnhanceBtn.addEventListener("click", () => applyEnhancement({ scrollToResult: 
 
 strengthButtons.forEach((button) => {
   button.addEventListener("click", () => {
-    const nextStrength = button.dataset.strength;
-    syncStrengthButtons(nextStrength);
-    // If a result is already displayed for this photo, re-run immediately with the new preset!
+    syncStrengthButtons(button.dataset.strength);
+    if (currentFile && !comparison.hidden && !isProcessing) {
+      applyEnhancement({ scrollToResult: false });
+    }
+  });
+});
+
+detailBoostButtons.forEach((button) => {
+  button.addEventListener("click", () => {
+    syncDetailBoostButtons(button.dataset.detailBoost === "true");
     if (currentFile && !comparison.hidden && !isProcessing) {
       applyEnhancement({ scrollToResult: false });
     }

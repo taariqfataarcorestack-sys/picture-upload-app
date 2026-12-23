@@ -10,6 +10,7 @@ import {
   UnsupportedImageError,
   clampStrength,
   enhanceImage,
+  getModelAvailability,
   hasSceneModel,
 } from "./imageProcessor.js";
 
@@ -24,12 +25,12 @@ const MAX_PROGRESS_RECORDS = 32;
 const REQUEST_ID_RE = /^[a-fA-F0-9]{32}$/;
 
 const PROCESSING_STEPS = [
-  { id: "exposure", label: "Exposure & white balance" },
-  { id: "denoise", label: "Edge-preserving denoise" },
-  { id: "masks", label: "Scene & skin masks" },
-  { id: "tone", label: "Tone mapping & clarity" },
-  { id: "color", label: "Skin-aware color tuning" },
-  { id: "sharpen", label: "Edge-guided sharpening" },
+  { id: "exposure", label: "Zero-DCE++ low-light & WB" },
+  { id: "denoise", label: "Chroma-first denoise" },
+  { id: "retinex", label: "Retinexformer FiveK retouch" },
+  { id: "masks", label: "SegFormer scene & skin masks" },
+  { id: "detail", label: "Real-ESRGAN detail boost" },
+  { id: "finish", label: "Gamut-safe finish & export" },
 ];
 
 const progressRecords = new Map();
@@ -132,6 +133,7 @@ app.get("/api/health", (_req, res) => {
     status: "ok",
     processing: "on-device",
     models: hasSceneModel() ? "bundled" : "heuristic-fallback",
+    stack: getModelAvailability(),
   });
 });
 
@@ -179,6 +181,8 @@ app.post("/api/enhance", (req, res) => {
     }
 
     const strength = clampStrength(req.body?.strength);
+    const detailBoostRaw = String(req.body?.detailBoost ?? "").toLowerCase();
+    const detailBoost = detailBoostRaw === "true" || detailBoostRaw === "1";
 
     try {
       const result = await runInProcessingSlot(async () => {
@@ -189,7 +193,7 @@ app.post("/api/enhance", (req, res) => {
           (stage, status, percent = null) => {
             updateProgress(requestId, { stage, status, percent });
           },
-          { strength },
+          { strength, detailBoost },
         );
       });
 
@@ -205,6 +209,7 @@ app.post("/api/enhance", (req, res) => {
         "X-Mean-Absolute-Pixel-Change": result.meanAbsChange.toFixed(3),
         "X-Changed-Pixels-Percent": result.changedPixelsPercent.toFixed(2),
         "X-Enhancement-Strength": result.strength.toFixed(2),
+        "X-Detail-Boost-Applied": result.detailBoostApplied ? "true" : "false",
       });
       return res.send(result.data);
     } catch (error) {

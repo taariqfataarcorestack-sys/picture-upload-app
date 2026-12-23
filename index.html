@@ -1239,11 +1239,11 @@
     <!-- Initial Editorial Split Hero -->
     <section class="hero-split" id="hero-split">
       <div class="hero-copy">
-        <span class="kicker">Digital darkroom photo enhancer</span>
+        <span class="kicker">Free local neural photo enhancer</span>
         <h1>Bring flat photos into <em>focus.</em></h1>
         <p class="hero-lead">
-          Drop in any photo for adaptive exposure, clarity, SegFormer sky and subject masking,
-          vibrant skin-safe color, and crisp edge-guided sharpening — then compare and download in full quality.
+          Drop in any photo for local Zero-DCE++ low-light recovery, Retinexformer FiveK color retouching,
+          SegFormer sky and subject masking, and optional Real-ESRGAN detail restoration — 100% free and private.
         </p>
         <div class="hero-actions">
           <button class="btn btn-primary btn-lg" id="choose-button" type="button">
@@ -1324,6 +1324,14 @@
           </div>
         </div>
 
+        <div class="control-group">
+          <span class="control-label">Neural detail boost (Real-ESRGAN)</span>
+          <div class="segmented-control" role="group" aria-label="Neural detail boost">
+            <button class="segment-btn" type="button" data-detail-boost="false" aria-pressed="true">Off · Fast</button>
+            <button class="segment-btn" type="button" data-detail-boost="true" aria-pressed="false">On · Crisp</button>
+          </div>
+        </div>
+
         <div class="enhance-cta-row">
           <button class="btn btn-primary btn-lg" id="enhance-button" type="button">
             Enhance photo
@@ -1332,15 +1340,15 @@
           <p class="processing-status" id="processing-status" role="status" aria-live="polite"></p>
         </div>
 
-        <ol class="processing-steps" id="processing-steps" aria-label="Six image-processing stages" hidden>
+        <ol class="processing-steps" id="processing-steps" aria-label="Six neural image-processing stages" hidden>
           <li class="processing-step" data-step="exposure" data-status="pending">
             <span class="step-indicator" aria-hidden="true">
               <span class="step-num">1</span>
               <svg class="step-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 4 4L19 6"></path></svg>
             </span>
             <span class="step-copy">
-              <span class="step-label">Exposure &amp; white balance</span>
-              <span class="step-detail">Adaptive linear HDR blend</span>
+              <span class="step-label">Zero-DCE++ low-light &amp; WB</span>
+              <span class="step-detail">Neural shadow curves for dark scenes</span>
             </span>
             <span class="step-meta"><span class="step-status">Waiting</span><span class="step-progress"></span></span>
           </li>
@@ -1350,52 +1358,52 @@
               <svg class="step-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 4 4L19 6"></path></svg>
             </span>
             <span class="step-copy">
-              <span class="step-label">Edge-preserving denoise</span>
-              <span class="step-detail">Overlapped 256px tile cleanup</span>
+              <span class="step-label">Chroma-first denoise</span>
+              <span class="step-detail">Overlapped 256px color-noise cleanup</span>
             </span>
             <span class="step-meta"><span class="step-status">Waiting</span><span class="step-progress"></span></span>
           </li>
-          <li class="processing-step" data-step="masks" data-status="pending">
+          <li class="processing-step" data-step="retinex" data-status="pending">
             <span class="step-indicator" aria-hidden="true">
               <span class="step-num">3</span>
               <svg class="step-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 4 4L19 6"></path></svg>
             </span>
             <span class="step-copy">
-              <span class="step-label">Scene &amp; skin masks</span>
-              <span class="step-detail">SegFormer sky and subject detection</span>
+              <span class="step-label">Retinexformer FiveK retouch</span>
+              <span class="step-detail">Pro exposure &amp; color residual transfer</span>
             </span>
             <span class="step-meta"><span class="step-status">Waiting</span><span class="step-progress"></span></span>
           </li>
-          <li class="processing-step" data-step="tone" data-status="pending">
+          <li class="processing-step" data-step="masks" data-status="pending">
             <span class="step-indicator" aria-hidden="true">
               <span class="step-num">4</span>
               <svg class="step-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 4 4L19 6"></path></svg>
             </span>
             <span class="step-copy">
-              <span class="step-label">Tone mapping &amp; clarity</span>
-              <span class="step-detail">Auto-levels, shadows &amp; highlights</span>
+              <span class="step-label">SegFormer scene &amp; skin masks</span>
+              <span class="step-detail">Protects portraits and deepens skies</span>
             </span>
             <span class="step-meta"><span class="step-status">Waiting</span><span class="step-progress"></span></span>
           </li>
-          <li class="processing-step" data-step="color" data-status="pending">
+          <li class="processing-step" data-step="detail" data-status="pending">
             <span class="step-indicator" aria-hidden="true">
               <span class="step-num">5</span>
               <svg class="step-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 4 4L19 6"></path></svg>
             </span>
             <span class="step-copy">
-              <span class="step-label">Skin-aware color tuning</span>
-              <span class="step-detail">Richer vibrance &amp; sky depth</span>
+              <span class="step-label">Real-ESRGAN detail boost</span>
+              <span class="step-detail">Optional 4× supersampled restoration</span>
             </span>
             <span class="step-meta"><span class="step-status">Waiting</span><span class="step-progress"></span></span>
           </li>
-          <li class="processing-step" data-step="sharpen" data-status="pending">
+          <li class="processing-step" data-step="finish" data-status="pending">
             <span class="step-indicator" aria-hidden="true">
               <span class="step-num">6</span>
               <svg class="step-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 4 4L19 6"></path></svg>
             </span>
             <span class="step-copy">
-              <span class="step-label">Edge-guided sharpening</span>
-              <span class="step-detail">Fine detail with halo protection</span>
+              <span class="step-label">Gamut-safe finish &amp; export</span>
+              <span class="step-detail">sRGB gamut guard &amp; Bayer dithering</span>
             </span>
             <span class="step-meta"><span class="step-status">Waiting</span><span class="step-progress"></span></span>
           </li>
@@ -1415,6 +1423,10 @@
             <button class="segment-btn" type="button" data-strength="0.65" aria-pressed="false">Subtle</button>
             <button class="segment-btn" type="button" data-strength="1.0" aria-pressed="true">Balanced</button>
             <button class="segment-btn" type="button" data-strength="1.4" aria-pressed="false">Vivid</button>
+          </div>
+          <div class="segmented-control segmented-control-compact" role="group" aria-label="Result detail boost">
+            <button class="segment-btn" type="button" data-detail-boost="false" aria-pressed="true">Fast</button>
+            <button class="segment-btn" type="button" data-detail-boost="true" aria-pressed="false">Detail+</button>
           </div>
           <div class="segmented-control segmented-control-compact" role="group" aria-label="Comparison view">
             <button class="segment-btn" id="view-split-btn" type="button" aria-pressed="true">Slider</button>
@@ -1493,37 +1505,37 @@
 
     <!-- Six-Stage Overview -->
     <section class="pipeline-overview" id="pipeline" aria-labelledby="pipeline-heading">
-      <p class="section-kicker" id="pipeline-heading">Six-stage darkroom pipeline</p>
+      <p class="section-kicker" id="pipeline-heading">Six-stage local neural pipeline (~16 MB ONNX stack)</p>
       <div class="overview-grid">
         <div class="overview-item">
           <span class="overview-index">01</span>
-          <h3 class="overview-title">Exposure &amp; white balance</h3>
-          <p class="overview-desc">Balances dark or harsh lighting in linear float32 space with capped gray-world color correction.</p>
+          <h3 class="overview-title">Zero-DCE++ low-light</h3>
+          <p class="overview-desc">Applies neural illumination curves only on dark photos alongside neutral-only white balance.</p>
         </div>
         <div class="overview-item">
           <span class="overview-index">02</span>
-          <h3 class="overview-title">Edge-preserving denoise</h3>
-          <p class="overview-desc">Cleans flat-region grain across overlapped 256px tiles while keeping crisp texture intact.</p>
+          <h3 class="overview-title">Chroma-first denoise</h3>
+          <p class="overview-desc">Cleans shadow color speckles across overlapped 256px tiles while preserving sharp luminance texture.</p>
         </div>
         <div class="overview-item">
           <span class="overview-index">03</span>
-          <h3 class="overview-title">Scene &amp; skin masks</h3>
-          <p class="overview-desc">Uses the bundled SegFormer ADE20K model to isolate sky and people so portraits stay natural.</p>
+          <h3 class="overview-title">Retinexformer FiveK</h3>
+          <p class="overview-desc">Trained on pro photographer retouches to deliver natural tone, dynamic range, and rich color at full resolution.</p>
         </div>
         <div class="overview-item">
           <span class="overview-index">04</span>
-          <h3 class="overview-title">HDR tone &amp; clarity</h3>
-          <p class="overview-desc">Auto-levels, lifted shadows, sky highlight rolloff, and local contrast for true photographic depth.</p>
+          <h3 class="overview-title">SegFormer scene masks</h3>
+          <p class="overview-desc">Isolates sky and people so skies deepen naturally while portraits keep flattering skin tones.</p>
         </div>
         <div class="overview-item">
           <span class="overview-index">05</span>
-          <h3 class="overview-title">Skin-aware vibrance</h3>
-          <p class="overview-desc">Boosts muted colors and deepens skies while preserving flattering, natural skin tones.</p>
+          <h3 class="overview-title">Real-ESRGAN Detail+</h3>
+          <p class="overview-desc">Optional compact 4× supersampled restoration cleans compression and restores crisp edges.</p>
         </div>
         <div class="overview-item">
           <span class="overview-index">06</span>
-          <h3 class="overview-title">Halo-safe sharpening</h3>
-          <p class="overview-desc">Enhances fine luminance detail strictly along real edges with strict halo and skin protection.</p>
+          <h3 class="overview-title">Gamut-safe finish</h3>
+          <p class="overview-desc">Mathematical sRGB gamut protection and 8×8 Bayer dithering export a clean quality-96 JPEG.</p>
         </div>
       </div>
     </section>

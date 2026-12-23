@@ -1,53 +1,35 @@
-# Enhancement Pipeline
+# Neural Enhancement Pipeline
 
-`imageProcessor.js` runs a six-stage, scene-adaptive pipeline in memory on the EXIF-rotated, decoded first frame of an uploaded image. Every stage scales gently with both the user's `strength` value (`0.4–1.8`) and measured scene characteristics so well-exposed or highly saturated photos are refined without clipping or posterization.
+`imageProcessor.js` runs a six-stage, 100% free local neural stack (~16.1 MB of Hugging Face ONNX weights) in memory on the EXIF-rotated, sRGB-normalized first frame of every uploaded photo.
 
-## Presets
+## Controls
 
-| UI preset | `strength` | Behavior |
-| --- | ---: | --- |
-| Subtle | `0.65` | Light polish preserving original mood. |
-| Balanced | `1.0` | Default scene-adaptive enhancement. |
-| Vivid | `1.4` | Stronger micro-clarity, contrast, and sky depth while staying gamut-safe. |
+- **Strength presets**: `Subtle` (`0.65`), `Balanced` (`1.0`), `Vivid` (`1.4`), clamped server-side to `[0.4, 1.8]`.
+- **Detail+ (`detailBoost`)**: `Off · Fast` by default (~4–5s typical CPU latency); `On · Crisp` enables compact tiled Real-ESRGAN General v3 restoration (~14–15s on medium images).
 
-## Scene analysis
+## Six stages
 
-Before stage 1 runs, `analyzeScene()` samples the image to compute:
+### 1. Zero-DCE++ low-light & white balance (`exposure`)
+- Measures luminance percentiles, dynamic range, neutral cast, gradient strength, and noise floor (`analyzeScene`).
+- Applies gentle neutral-only white balance (only when ≥ 8% and > 120 pixels are neutral).
+- Runs `zero-dce-pp.onnx` (`52 KB`, MIT) **only on genuinely dark photos (`p50 < 82`)**, transferring its low-frequency RGB residual (`output - input`) onto the full-resolution image so daylight photos never wash out.
 
-- **Luminance percentiles** (`p02`, `p10`, `p50`, `p90`, `p98`), dynamic range (`p90 - p10`), shadow share (`lum <= 45`), and clipped highlight share (`lum >= 240`).
-- **Color & neutral cast**: mean chroma and neutral-pixel RGB averages (used for white balance only when at least 6% and > 120 pixels are neutral, preventing color shifts on saturated subjects).
-- **Texture & noise floor**: subsampled Sobel gradient average and flat-region Laplacian magnitude.
-- **Adaptive intent multipliers**: `exposureLiftNeed` (only triggers when `p50 < 96 && p98 < 225`), `highlightProtectNeed`, `hazeNeed` (requires both lifted blacks `p02 > 18` and bright highlights `p98 > 145` so dark/night photos are never crushed), `contrastNeed`, `vibranceNeed`, and `sharpenNeed`.
+### 2. Chroma-first denoise (`denoise`)
+- Processes overlapped `256×256` tiles (`32px` overlap) in CIE LAB, cleaning digital color speckles harder in shadows while leaving crisp luminance texture (hair, whiskers, fabric) untouched.
 
-## Stages
+### 3. Retinexformer FiveK retouch (`retinex`)
+- Runs `retinexformer.onnx` (`6.8 MB`, Apache-2.0, trained on **MIT-Adobe FiveK** pro photographer retouches) at an adaptive working size (up to `384px`, aligned to multiples of 16).
+- Transfers the learned illumination and color **residual** smoothly onto the **full-resolution** image via cubic upsampling so native sharpness is 100% preserved.
 
-### 1. Exposure & white balance (`exposure`)
-- Converts sRGB bytes to linear light via a precomputed 256-entry LUT.
-- Applies capped neutral-only white-balance gains and exposure lift only on genuinely underexposed images.
-- Applies a soft highlight knee above `0.74` luminance and targeted deep-shadow recovery that fades out before midtones.
+### 4. SegFormer scene & skin masks (`masks`)
+- Runs `segformer_ade20k_quantized.onnx` (`4.4 MB`) at `512×512` to extract Gaussian-feathered **sky** (`class 2`) and **person** (`class 12`) masks.
+- Combines the person mask with a YCbCr skin detector to protect portrait skin tones.
 
-### 2. Edge-preserving denoise (`denoise`)
-- Converts the working frame to CIE LAB and processes overlapped `256×256` tiles (`32px` feather overlap) using a chroma-first bilateral filter with zero per-pixel array allocations.
-- Cleans digital color speckles harder in shadows while using a tight luminance sigma and low luma blend on clean images so fine detail (hair, fur, fabric) stays crisp.
-- Reports tile completion progress back to `/api/progress/:requestId`.
+### 5. Real-ESRGAN detail boost (`detail`) — *opt-in*
+- When `detailBoost` is enabled, runs `realesr-general-x4v3.onnx` (`4.87 MB`, BSD-3) in overlapped `160×160` tiles (working side capped at `960px` for predictable CPU runtime).
+- Downsamples the `4×` output back to original dimensions with `lanczos3` (supersampled anti-aliasing) and blends photorealistically (attenuated by 45% on skin).
 
-### 3. Scene & skin masks (`masks`)
-- Runs the bundled `segformer_ade20k_quantized.onnx` model at `512×512` (CPU, `onnxruntime-node`) to extract soft, Gaussian-feathered masks for **sky** (ADE20K class `2`) and **person** (class `12`).
-- Intersects the person mask with a YCbCr skin-tone detector to form a protective **skin** mask.
-- Falls back gracefully to heuristic-only masks if the model cannot be loaded.
-
-### 4. Tone mapping & clarity (`tone`)
-- Centers a balanced S-curve around the photo's own mid-key pivot (`clamp(p50 / 255, 0.42, 0.56)`), avoiding dimming of bright scenes.
-- Applies dehaze black-point pull only when real haze is detected, subtle highlight shoulder starting at `0.72`, and gentle sky darkening on the SegFormer sky mask.
-- Adds halo-free local micro-clarity using a sparse 12-tap edge-aware bilateral base (tapered on skin, deep blacks, and pure whites).
-- Scales `(a*, b*)` chroma slightly when contrast darkens a pixel to avoid driving saturated channels to zero.
-
-### 5. Skin-aware color tuning (`color`)
-- Applies adaptive vibrance strongest on muted tones (`chroma < 14`) and tapering toward zero on vivid tones (`chroma > 52`).
-- Deepens and subtly cools SegFormer sky regions while protecting skin with gentle warmth.
-- Uses a 5-step binary-search **sRGB gamut guard** (`labInSrgbGamut`) to smoothly pull out-of-gamut `(a*, b*)` colors back inside `[0, 1]` linear sRGB, eliminating hard clipping and blotchy posterization.
-
-### 6. Edge-guided sharpening (`sharpen`)
-- Computes an unsharp luminance detail layer (`gaussianBlur1D` sigma `0.85`) gated by Sobel edge strength above an adaptive noise floor and protected against skin and specular highlights.
-- Uses **asymmetric overshoot caps** (tighter positive cap `0.018` than negative cap `0.026` scaled by strength) to suppress white halos while keeping crisp dark micro-edges.
-- Converts LAB back to sRGB, applies exact 8×8 Bayer ordered dithering during 8-bit quantization, composites alpha onto white, and encodes as quality-96 `4:4:4` JPEG.
+### 6. Gamut-safe finish & export (`finish`)
+- Deepens sky slightly and applies mild muted-tone polish with skin warmth protection.
+- Uses a 5-step binary-search **sRGB gamut guard** (`labInSrgbGamut`) to prevent channel clipping or posterization on glossy reds/greens/blues.
+- Adds light halo-free sharpening when `Detail+` is off, applies exact `8×8` Bayer ordered dithering, composites alpha onto white, and encodes quality-96 `4:4:4` JPEG.

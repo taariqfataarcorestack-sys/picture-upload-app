@@ -14,11 +14,17 @@ Returns service readiness and whether the bundled SegFormer ONNX model is presen
 {
   "status": "ok",
   "processing": "on-device",
-  "models": "bundled"
+  "models": "bundled",
+  "stack": {
+    "zeroDce": true,
+    "retinexformer": true,
+    "segformer": true,
+    "realEsrgan": true
+  }
 }
 ```
 
-`models` is `"bundled"` when `models/segformer_ade20k_quantized.onnx` exists, or `"heuristic-fallback"` otherwise.
+`models` is `"bundled"` when the local neural weights are available, or `"heuristic-fallback"` otherwise.
 
 ---
 
@@ -35,6 +41,7 @@ Enhances a single uploaded photo in memory and returns a quality-96 (`4:4:4`) JP
     - Subtle: `0.65`
     - Balanced: `1.0`
     - Vivid: `1.4`
+  - `detailBoost` (optional): `"true"` or `"1"` to enable tiled **Real-ESRGAN General v3** detail restoration (defaults to `false`).
 - Optional header:
   - `X-Request-ID`: 32-character hexadecimal string used to correlate progress polling. If omitted or invalid, the server generates one.
 
@@ -52,9 +59,10 @@ Enhances a single uploaded photo in memory and returns a quality-96 (`4:4:4`) JP
 | `X-Max-Image-Pixels` | `24000000` | Configured pixel safety limit. |
 | `X-Processing-Location` | `on-device` | Indicates local in-memory processing. |
 | `X-Request-ID` | `9f8c...` | 32-hex correlation ID for `/api/progress/:requestId`. |
-| `X-Mean-Absolute-Pixel-Change` | `5.98` | Mean per-channel absolute difference (`0–255`). |
-| `X-Changed-Pixels-Percent` | `91.42` | Percentage of pixels changed by > 2 in any RGB channel. |
+| `X-Mean-Absolute-Pixel-Change` | `18.894` | Mean per-channel absolute difference (`0–255`). |
+| `X-Changed-Pixels-Percent` | `96.10` | Percentage of pixels changed by > 2 in any RGB channel. |
 | `X-Enhancement-Strength` | `1.00` | Clamped strength actually applied. |
+| `X-Detail-Boost-Applied` | `false` | `"true"` when tiled Real-ESRGAN detail boost ran successfully. |
 
 **Error responses**
 
@@ -85,12 +93,12 @@ Returns live per-stage progress for a request initiated with `POST /api/enhance`
   "request_id": "0123456789abcdef0123456789abcdef",
   "state": "processing",
   "steps": [
-    { "id": "exposure", "label": "Exposure & white balance", "status": "done", "progress": 100 },
-    { "id": "denoise", "label": "Edge-preserving denoise", "status": "running", "progress": 62.5 },
-    { "id": "masks", "label": "Scene & skin masks", "status": "pending", "progress": 0 },
-    { "id": "tone", "label": "Tone mapping & clarity", "status": "pending", "progress": 0 },
-    { "id": "color", "label": "Skin-aware color tuning", "status": "pending", "progress": 0 },
-    { "id": "sharpen", "label": "Edge-guided sharpening", "status": "pending", "progress": 0 }
+    { "id": "exposure", "label": "Zero-DCE++ low-light & WB", "status": "done", "progress": 100 },
+    { "id": "denoise", "label": "Chroma-first denoise", "status": "done", "progress": 100 },
+    { "id": "retinex", "label": "Retinexformer FiveK retouch", "status": "running", "progress": 0 },
+    { "id": "masks", "label": "SegFormer scene & skin masks", "status": "pending", "progress": 0 },
+    { "id": "detail", "label": "Real-ESRGAN detail boost", "status": "pending", "progress": 0 },
+    { "id": "finish", "label": "Gamut-safe finish & export", "status": "pending", "progress": 0 }
   ]
 }
 ```

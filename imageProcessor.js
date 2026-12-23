@@ -12,8 +12,16 @@ export const MAX_IMAGE_PIXELS = 24_000_000;
 
 const TILE_SIZE = 256;
 const TILE_OVERLAP = 32;
+const ESR_TILE_SIZE = 160;
+const ESR_TILE_OVERLAP = 16;
+const ESR_MAX_WORKING_SIDE = 960;
+
 const MODEL_DIR = path.join(__dirname, "models");
+const ZERO_DCE_MODEL_PATH = path.join(MODEL_DIR, "zero-dce-pp.onnx");
+const RETINEX_MODEL_PATH = path.join(MODEL_DIR, "retinexformer.onnx");
 const SCENE_MODEL_PATH = path.join(MODEL_DIR, "segformer_ade20k_quantized.onnx");
+const DETAIL_MODEL_PATH = path.join(MODEL_DIR, "realesr-general-x4v3.onnx");
+
 const SUPPORTED_FORMATS = new Set(["jpeg", "png", "gif", "webp"]);
 const LAB_RGB_SCRATCH = new Float32Array(3);
 
@@ -28,14 +36,6 @@ const BAYER_8X8 = new Float32Array([
   10, 58, 6, 54, 9, 57, 5, 53,
   42, 26, 38, 22, 41, 25, 37, 21,
 ]);
-
-// Precompute sRGB byte [0..255] -> linear float lookup table
-const SRGB_TO_LINEAR_LUT = new Float32Array(256);
-for (let i = 0; i < 256; i++) {
-  const c = i / 255;
-  SRGB_TO_LINEAR_LUT[i] =
-    c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
-}
 
 /** Base error for image processing failures (HTTP 422). */
 export class ImageProcessingError extends Error {
@@ -61,32 +61,39 @@ export class ImageTooLargeError extends ImageProcessingError {
   }
 }
 
-let sceneSessionPromise = null;
+// Singleton lazy-loaded ONNX sessions (cached in memory across requests).
+const sessionPromises = new Map();
 
-/**
- * Returns true when the bundled SegFormer ADE20K ONNX model exists on disk.
- * When absent, stage 3 falls back gracefully to heuristic-only masks.
- */
-export function hasSceneModel() {
-  return fs.existsSync(SCENE_MODEL_PATH);
-}
-
-async function getSceneSession() {
-  if (sceneSessionPromise) return sceneSessionPromise;
-  if (!hasSceneModel()) {
-    throw new Error(
-      `The bundled scene model is missing: ${path.basename(SCENE_MODEL_PATH)}`,
-    );
+function loadSession(modelPath) {
+  if (sessionPromises.has(modelPath)) return sessionPromises.get(modelPath);
+  if (!fs.existsSync(modelPath)) {
+    return Promise.reject(new Error(`Missing model file: ${path.basename(modelPath)}`));
   }
-  sceneSessionPromise = ort.InferenceSession.create(SCENE_MODEL_PATH, {
+  const promise = ort.InferenceSession.create(modelPath, {
     executionProviders: ["cpu"],
     intraOpNumThreads: 2,
     executionMode: "sequential",
   }).catch((error) => {
-    sceneSessionPromise = null;
+    sessionPromises.delete(modelPath);
     throw error;
   });
-  return sceneSessionPromise;
+  sessionPromises.set(modelPath, promise);
+  return promise;
+}
+
+/** Returns availability flags for all local ONNX models. */
+export function getModelAvailability() {
+  return {
+    zeroDce: fs.existsSync(ZERO_DCE_MODEL_PATH),
+    retinexformer: fs.existsSync(RETINEX_MODEL_PATH),
+    segformer: fs.existsSync(SCENE_MODEL_PATH),
+    realEsrgan: fs.existsSync(DETAIL_MODEL_PATH),
+  };
+}
+
+/** Returns true when at least the primary Retinexformer model or SegFormer is bundled. */
+export function hasSceneModel() {
+  return fs.existsSync(SCENE_MODEL_PATH) || fs.existsSync(RETINEX_MODEL_PATH);
 }
 
 function yieldEventLoop() {
@@ -106,6 +113,13 @@ function clamp(v, lo, hi) {
   return v < lo ? lo : v > hi ? hi : v;
 }
 
+/** Clamps user enhancement strength into the supported [0.4, 1.8] range. */
+export function clampStrength(value) {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return 1.0;
+  return clamp(n, 0.4, 1.8);
+}
+
 function srgbToLinearScalar(c) {
   return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
 }
@@ -113,13 +127,6 @@ function srgbToLinearScalar(c) {
 function linearToSrgbScalar(c) {
   const v = c > 0 ? c : 0;
   return v <= 0.0031308 ? v * 12.92 : 1.055 * Math.pow(v, 1 / 2.4) - 0.055;
-}
-
-/** Clamps user enhancement strength into the supported [0.4, 1.8] range. */
-export function clampStrength(value) {
-  const n = Number(value);
-  if (!Number.isFinite(n)) return 1.0;
-  return clamp(n, 0.4, 1.8);
 }
 
 function fLab(t) {
@@ -180,10 +187,98 @@ function labToRgbFloat(lab, pixelCount) {
   return out;
 }
 
+function labInSrgbGamut(L, a, b) {
+  labToLinearRgbInto(L, a, b, LAB_RGB_SCRATCH);
+  const r = LAB_RGB_SCRATCH[0];
+  const g = LAB_RGB_SCRATCH[1];
+  const bl = LAB_RGB_SCRATCH[2];
+  return r >= 0 && r <= 1 && g >= 0 && g <= 1 && bl >= 0 && bl <= 1;
+}
+
+function rgbFloatToBytes(rgbFloat, pixelCount) {
+  const out = Buffer.allocUnsafe(pixelCount * 3);
+  for (let i = 0; i < pixelCount * 3; i++) {
+    const v = Math.round(clamp01(rgbFloat[i]) * 255);
+    out[i] = v < 0 ? 0 : v > 255 ? 255 : v;
+  }
+  return out;
+}
+
 /**
- * Scene Analysis Engine (iPhone Smart HDR style):
- * Measures real exposure, dynamic range, haze, color richness, noise floor,
- * and existing sharpness BEFORE choosing any adjustment strength.
+ * Resizes an RGB image to an NCHW float32 tensor in [0, 1] with dimensions
+ * snapped to multiples of `align` so U-Net / Transformer skip connections match.
+ */
+async function runRgbNetResized(modelPath, rgbBytes, width, height, maxSide, align = 16) {
+  const scale = Math.min(1, maxSide / Math.max(width, height));
+  const rw = Math.max(align, Math.round((width * scale) / align) * align);
+  const rh = Math.max(align, Math.round((height * scale) / align) * align);
+
+  const { data: resized } = await sharp(rgbBytes, {
+    raw: { width, height, channels: 3 },
+  })
+    .resize(rw, rh, { fit: "fill", kernel: "lanczos3" })
+    .raw()
+    .toBuffer({ resolveWithObject: true });
+
+  const plane = rw * rh;
+  const input = new Float32Array(3 * plane);
+  for (let i = 0; i < plane; i++) {
+    const s = i * 3;
+    input[i] = resized[s] / 255;
+    input[plane + i] = resized[s + 1] / 255;
+    input[plane * 2 + i] = resized[s + 2] / 255;
+  }
+
+  const session = await loadSession(modelPath);
+  const outputs = await session.run({
+    [session.inputNames[0]]: new ort.Tensor("float32", input, [1, 3, rh, rw]),
+  });
+  const tensor = outputs[session.outputNames[0]];
+  const [, , oh, ow] = tensor.dims;
+  const outPlane = oh * ow;
+  const outData = tensor.data;
+
+  // Return BOTH resized input and model output so we can transfer the learned
+  // low-frequency delta onto the full-resolution photo with zero sharpness loss.
+  const outRgb = Buffer.allocUnsafe(outPlane * 3);
+  for (let i = 0; i < outPlane; i++) {
+    const d = i * 3;
+    outRgb[d] = Math.round(clamp01(outData[i]) * 255);
+    outRgb[d + 1] = Math.round(clamp01(outData[outPlane + i]) * 255);
+    outRgb[d + 2] = Math.round(clamp01(outData[outPlane * 2 + i]) * 255);
+  }
+
+  return { inputRgb: resized, outputRgb: outRgb, rw, rh, ow, oh };
+}
+
+/**
+ * Transfers a neural model's low-frequency RGB residual (`output - input`)
+ * smoothly onto the FULL-resolution image so 100% of native sharpness is kept.
+ */
+async function applyResidualAtFullRes(workingFloat, width, height, modelResult, blend) {
+  if (blend <= 0.001) return;
+  const pixelCount = width * height;
+  const { inputRgb, outputRgb, rw, rh, ow, oh } = modelResult;
+
+  const [inUp, outUp] = await Promise.all([
+    sharp(inputRgb, { raw: { width: rw, height: rh, channels: 3 } })
+      .resize(width, height, { fit: "fill", kernel: "cubic" })
+      .raw()
+      .toBuffer(),
+    sharp(outputRgb, { raw: { width: ow, height: oh, channels: 3 } })
+      .resize(width, height, { fit: "fill", kernel: "cubic" })
+      .raw()
+      .toBuffer(),
+  ]);
+
+  for (let i = 0; i < pixelCount * 3; i++) {
+    const delta = (outUp[i] - inUp[i]) / 255;
+    workingFloat[i] = clamp01(workingFloat[i] + delta * blend);
+  }
+}
+
+/**
+ * Stage 1 helper: scene exposure, dynamic range, neutral cast, noise & sharpness metrics.
  */
 function analyzeScene(rgb, width, height) {
   const pixelCount = width * height;
@@ -192,12 +287,11 @@ function analyzeScene(rgb, width, height) {
 
   let total = 0;
   let chromaSum = 0;
-  let clippedCount = 0;
-  let shadowCount = 0;
   let neutralR = 0;
   let neutralG = 0;
   let neutralB = 0;
   let neutralCount = 0;
+  let clippedCount = 0;
 
   for (let i = 0; i < pixelCount; i += stride) {
     const idx = i * 3;
@@ -205,16 +299,12 @@ function analyzeScene(rgb, width, height) {
     const g = rgb[idx + 1];
     const b = rgb[idx + 2];
     const lum = clamp(Math.round(r * 0.2126 + g * 0.7152 + b * 0.0722), 0, 255);
-    const maxC = Math.max(r, g, b);
-    const minC = Math.min(r, g, b);
-    const chroma = maxC - minC;
+    const chroma = Math.max(r, g, b) - Math.min(r, g, b);
 
     lumHist[lum]++;
     chromaSum += chroma;
-    if (lum >= 240) clippedCount++;
-    if (lum <= 45) shadowCount++;
-
-    if (lum > 40 && lum < 225 && chroma < 38) {
+    if (lum >= 242) clippedCount++;
+    if (lum > 40 && lum < 225 && chroma < 34) {
       neutralR += r;
       neutralG += g;
       neutralB += b;
@@ -238,19 +328,16 @@ function analyzeScene(rgb, width, height) {
   const p50 = percentile(0.50);
   const p90 = percentile(0.90);
   const p98 = percentile(0.98);
-  const dynamicRange = p90 - p10;
   const meanChroma = chromaSum / Math.max(1, total);
   const clippedPct = clippedCount / Math.max(1, total);
-  const shadowPct = shadowCount / Math.max(1, total);
 
-  // Measure real local sharpness/noise via subsampled gradient & Laplacian
+  // Subsampled gradient & flat-region Laplacian noise estimate
   let gradSum = 0;
   let gradCount = 0;
-  let lapAbsLowSum = 0;
-  let lapLowCount = 0;
+  let lapSum = 0;
+  let lapCount = 0;
   const stepY = Math.max(1, Math.floor(height / 180));
   const stepX = Math.max(1, Math.floor(width / 180));
-
   const lumAt = (x, y) => {
     const idx = (y * width + x) * 3;
     return rgb[idx] * 0.2126 + rgb[idx + 1] * 0.7152 + rgb[idx + 2] * 0.0722;
@@ -265,42 +352,36 @@ function analyzeScene(rgb, width, height) {
       gradSum += g;
       gradCount++;
       if (g < 8) {
-        const lap = Math.abs(
+        lapSum += Math.abs(
           4 * c - lumAt(x - 1, y) - lumAt(x + 1, y) - lumAt(x, y - 1) - lumAt(x, y + 1),
         );
-        lapAbsLowSum += lap;
-        lapLowCount++;
+        lapCount++;
       }
     }
   }
 
+  const noiseLevel = lapCount > 20 ? lapSum / lapCount : 0;
   const avgGrad = gradSum / Math.max(1, gradCount);
-  const noiseLevel = lapLowCount > 20 ? lapAbsLowSum / lapLowCount : 0;
 
-  // Compute adaptive white-balance gains ONLY from truly neutral pixels (prevents shifting colorful photos)
+  // Adaptive neutral-only white balance (gentle, never shifts saturated photos)
   let wbGains = [1, 1, 1];
-  if (neutralCount > Math.max(120, total * 0.06)) {
+  if (neutralCount > Math.max(120, total * 0.08)) {
     const avgR = neutralR / neutralCount;
     const avgG = neutralG / neutralCount;
     const avgB = neutralB / neutralCount;
     const gray = (avgR + avgG + avgB) / 3;
-    const blend = 0.35;
+    const blend = 0.28;
     wbGains = [
-      clamp(1 + (gray / Math.max(1, avgR) - 1) * blend, 0.94, 1.06),
-      clamp(1 + (gray / Math.max(1, avgG) - 1) * blend, 0.96, 1.04),
-      clamp(1 + (gray / Math.max(1, avgB) - 1) * blend, 0.94, 1.06),
+      clamp(1 + (gray / Math.max(1, avgR) - 1) * blend, 0.95, 1.05),
+      clamp(1 + (gray / Math.max(1, avgG) - 1) * blend, 0.97, 1.03),
+      clamp(1 + (gray / Math.max(1, avgB) - 1) * blend, 0.95, 1.05),
     ];
   }
 
-  // Adaptive intent multipliers (0 = image already optimal, 1 = strongly benefits)
-  const exposureLiftNeed =
-    p50 < 96 && p98 < 225 ? clamp((96 - p50) / 56, 0, 1) : 0;
-  const highlightProtectNeed = clamp((p98 - 205) / 45, 0, 1) + clamp(clippedPct * 8, 0, 0.6);
-  // Real atmospheric haze has BOTH elevated blacks AND bright highlights (never darken a night photo!)
-  const hazeNeed = p02 > 18 && p98 > 145 && dynamicRange > 45 ? clamp((p02 - 18) / 36, 0, 1) : 0;
-  const contrastNeed = dynamicRange < 155 ? clamp((155 - dynamicRange) / 95, 0.22, 1) : 0.16;
-  const vibranceNeed = clamp(1 - (meanChroma - 20) / 48, 0.2, 1.0);
-  const sharpenNeed = clamp(1 - (avgGrad - 6) / 20, 0.24, 1.0);
+  // Zero-DCE++ is strictly gated to genuinely dark/underexposed images (never washes out daylight!)
+  const lowLightNeed = p50 < 82 ? clamp((82 - p50) / 52, 0, 1) : 0;
+  const vibranceNeed = clamp(1 - (meanChroma - 22) / 52, 0.15, 0.9);
+  const sharpenNeed = clamp(1 - (avgGrad - 6) / 22, 0.2, 0.9);
 
   return {
     p02,
@@ -308,76 +389,45 @@ function analyzeScene(rgb, width, height) {
     p50,
     p90,
     p98,
-    dynamicRange,
+    dynamicRange: p90 - p10,
     meanChroma,
     clippedPct,
-    shadowPct,
-    avgGrad,
     noiseLevel,
+    avgGrad,
     wbGains,
-    exposureLiftNeed,
-    highlightProtectNeed,
-    hazeNeed,
-    contrastNeed,
+    lowLightNeed,
     vibranceNeed,
     sharpenNeed,
   };
 }
 
 /**
- * Stage 1: Highlight-safe linear HDR exposure balancing + neutral-only white balance.
- * Uses a filmic shoulder so bright highlights and whiskers NEVER clip to pure white.
+ * Stage 1: Zero-DCE++ neural low-light curve recovery + gentle neutral WB.
+ * On well-exposed photos, skips Zero-DCE++ so bright scenes never turn milky.
  */
-function blendVirtualExposures(rgb, width, height, scene, strength) {
-  const pixelCount = width * height;
-  const out = new Float32Array(pixelCount * 3);
+async function runLowLightStage(origRgb, workingFloat, width, height, scene, strength, requestId) {
   const [wbR, wbG, wbB] = scene.wbGains;
-
-  // True exposure lift ONLY when photo is genuinely underexposed
-  const linearGain = 1 + scene.exposureLiftNeed * 0.95 * strength;
-  // Gentle shadow recovery without washing out midtones
-  const shadowMix = (0.1 + scene.shadowPct * 0.26 + scene.exposureLiftNeed * 0.2) * Math.min(1.25, strength);
-  // Highlight protection stronger when bright highlights exist
-  const highlightMix = clamp((0.12 + scene.highlightProtectNeed * 0.28) * strength, 0.08, 0.42);
+  const wbStrength = Math.min(1.15, strength);
+  const pixelCount = width * height;
 
   for (let i = 0; i < pixelCount; i++) {
     const idx = i * 3;
-    let lr = SRGB_TO_LINEAR_LUT[rgb[idx]] * (1 + (wbR - 1) * Math.min(1.2, strength)) * linearGain;
-    let lg = SRGB_TO_LINEAR_LUT[rgb[idx + 1]] * (1 + (wbG - 1) * Math.min(1.2, strength)) * linearGain;
-    let lb = SRGB_TO_LINEAR_LUT[rgb[idx + 2]] * (1 + (wbB - 1) * Math.min(1.2, strength)) * linearGain;
-
-    const lum = lr * 0.2126 + lg * 0.7152 + lb * 0.0722;
-
-    // Soft highlight knee keeps white fur, clouds, and speculars silky & unclipped
-    if (lum > 0.74) {
-      const targetLum = 0.74 + (lum - 0.74) / (1 + (lum - 0.74) * 1.15);
-      const scale = targetLum / Math.max(1e-5, lum);
-      lr *= scale;
-      lg *= scale;
-      lb *= scale;
-    }
-
-    // Strictly targeted deep-shadow lift (fades cleanly to zero by midtones!)
-    const shadowWeight =
-      shadowMix *
-      smoothstep(0.005, 0.07, lum) *
-      (1 - smoothstep(0.11, 0.28, lum));
-    const highlightWeight = highlightMix * smoothstep(0.56, 0.96, lum);
-    const midWeight = Math.max(0, 1 - shadowWeight - highlightWeight);
-
-    const sr = Math.min(1, lr * 1.55);
-    const sg = Math.min(1, lg * 1.55);
-    const sb = Math.min(1, lb * 1.55);
-
-    const hr = lr * 0.72;
-    const hg = lg * 0.72;
-    const hb = lb * 0.72;
-
-    out[idx] = clamp01(linearToSrgbScalar(lr * midWeight + sr * shadowWeight + hr * highlightWeight));
-    out[idx + 1] = clamp01(linearToSrgbScalar(lg * midWeight + sg * shadowWeight + hg * highlightWeight));
-    out[idx + 2] = clamp01(linearToSrgbScalar(lb * midWeight + sb * shadowWeight + hb * highlightWeight));
+    workingFloat[idx] = clamp01((origRgb[idx] / 255) * (1 + (wbR - 1) * wbStrength));
+    workingFloat[idx + 1] = clamp01((origRgb[idx + 1] / 255) * (1 + (wbG - 1) * wbStrength));
+    workingFloat[idx + 2] = clamp01((origRgb[idx + 2] / 255) * (1 + (wbB - 1) * wbStrength));
   }
-  return out;
+
+  if (scene.lowLightNeed > 0.05 && fs.existsSync(ZERO_DCE_MODEL_PATH)) {
+    try {
+      const wbBytes = rgbFloatToBytes(workingFloat, pixelCount);
+      const res = await runRgbNetResized(ZERO_DCE_MODEL_PATH, wbBytes, width, height, 384, 16);
+      // Keep blend restrained (max ~0.42) so shadows open cleanly without milking blacks
+      const dceBlend = clamp(scene.lowLightNeed * 0.34 * strength, 0, 0.45);
+      await applyResidualAtFullRes(workingFloat, width, height, res, dceBlend);
+    } catch (error) {
+      console.warn(`[${requestId}] Zero-DCE++ fallback:`, error?.message || error);
+    }
+  }
 }
 
 function tileStarts(length, tileSize = TILE_SIZE, overlap = TILE_OVERLAP) {
@@ -388,27 +438,23 @@ function tileStarts(length, tileSize = TILE_SIZE, overlap = TILE_OVERLAP) {
     starts.push(s);
   }
   const finalStart = length - tileSize;
-  if (starts[starts.length - 1] !== finalStart) {
-    starts.push(finalStart);
-  }
+  if (starts[starts.length - 1] !== finalStart) starts.push(finalStart);
   return starts;
 }
 
-function buildTileWeights(tileH, tileW, y, x, height, width) {
+function buildTileWeights(tileH, tileW, y, x, height, width, overlap = TILE_OVERLAP) {
   const weights = new Float32Array(tileH * tileW);
   weights.fill(1);
-  const ov = TILE_OVERLAP;
-
   if (y > 0) {
-    for (let r = 0; r < ov && r < tileH; r++) {
-      const w = r / ov;
+    for (let r = 0; r < overlap && r < tileH; r++) {
+      const w = r / overlap;
       const off = r * tileW;
       for (let c = 0; c < tileW; c++) weights[off + c] *= w;
     }
   }
   if (y + tileH < height) {
-    for (let r = 0; r < ov && r < tileH; r++) {
-      const w = r / ov;
+    for (let r = 0; r < overlap && r < tileH; r++) {
+      const w = r / overlap;
       const off = (tileH - 1 - r) * tileW;
       for (let c = 0; c < tileW; c++) weights[off + c] *= w;
     }
@@ -416,24 +462,23 @@ function buildTileWeights(tileH, tileW, y, x, height, width) {
   if (x > 0) {
     for (let r = 0; r < tileH; r++) {
       const off = r * tileW;
-      for (let c = 0; c < ov && c < tileW; c++) weights[off + c] *= c / ov;
+      for (let c = 0; c < overlap && c < tileW; c++) weights[off + c] *= c / overlap;
     }
   }
   if (x + tileW < width) {
     for (let r = 0; r < tileH; r++) {
       const off = r * tileW;
-      for (let c = 0; c < ov && c < tileW; c++) weights[off + (tileW - 1 - c)] *= c / ov;
+      for (let c = 0; c < overlap && c < tileW; c++) weights[off + (tileW - 1 - c)] *= c / overlap;
     }
   }
   return weights;
 }
 
 /**
- * Stage 2: Deep-Fusion-style Chroma-First Edge-Preserving Denoising.
- * Cleans digital color speckles (especially in shadows) while preserving 100% of
- * crisp luminance detail (whiskers, hair, eyelashes, fabric weave).
+ * Stage 2: Fast chroma-first edge-preserving denoiser (overlapped 256px tiles).
+ * Strips color noise speckles in shadows while keeping crisp luminance detail intact.
  */
-async function denoiseImage(rgbFloat, width, height, scene, notify) {
+async function denoiseChromaFirst(rgbFloat, width, height, scene, notify) {
   notify("denoise", "running", 0);
   const pixelCount = width * height;
   const lab = rgbFloatToLab(rgbFloat, pixelCount);
@@ -442,20 +487,13 @@ async function denoiseImage(rgbFloat, width, height, scene, notify) {
   const startsX = tileStarts(width);
   const totalTiles = startsY.length * startsX.length;
 
-  const accL = new Float32Array(pixelCount);
   const accA = new Float32Array(pixelCount);
   const accB = new Float32Array(pixelCount);
   const wSum = new Float32Array(pixelCount);
 
-  // Noise-adaptive sigma: tiny on clean sharp images, stronger on noisy low-light shots
-  const lSigma = clamp(0.9 + scene.noiseLevel * 0.55, 0.9, 4.2);
-  const cSigma = clamp(3.5 + scene.noiseLevel * 1.4, 3.5, 11.0);
-  const lDenom = 2 * lSigma * lSigma;
+  const cSigma = clamp(3.2 + scene.noiseLevel * 1.4, 3.2, 10.5);
   const cDenom = 2 * cSigma * cSigma;
-
-  // Blend heavily ONLY when the image actually has detectable noise
-  const lumaBlend = clamp(0.12 + scene.noiseLevel * 0.08, 0.12, 0.55);
-  const chromaBlend = clamp(0.45 + scene.noiseLevel * 0.06, 0.45, 0.78);
+  const chromaBlend = clamp(0.32 + scene.noiseLevel * 0.08, 0.32, 0.78);
 
   let tileNumber = 0;
   for (const sy of startsY) {
@@ -482,8 +520,6 @@ async function denoiseImage(rgbFloat, width, height, scene, notify) {
           const ca = lab[idx + 1];
           const cb = lab[idx + 2];
 
-          let sL = cL;
-          let wL = 1.0;
           let sA = ca;
           let sB = cb;
           let wC = 1.0;
@@ -492,10 +528,7 @@ async function denoiseImage(rgbFloat, width, height, scene, notify) {
             const dL = lab[ni] - cL;
             const dA = lab[ni + 1] - ca;
             const dB = lab[ni + 2] - cb;
-            const wl = sp * Math.exp(-(dL * dL) / lDenom);
             const wc = sp * Math.exp(-(dL * dL * 0.25 + dA * dA + dB * dB) / cDenom);
-            sL += lab[ni] * wl;
-            wL += wl;
             sA += lab[ni + 1] * wc;
             sB += lab[ni + 2] * wc;
             wC += wc;
@@ -511,7 +544,6 @@ async function denoiseImage(rgbFloat, width, height, scene, notify) {
           addNeighbor((yNext * width + xNext) * 3, 0.4);
 
           const tw = tileWeights[rowOff + tx];
-          accL[p] += (sL / wL) * tw;
           accA[p] += (sA / wC) * tw;
           accB[p] += (sB / wC) * tw;
           wSum[p] += tw;
@@ -528,19 +560,41 @@ async function denoiseImage(rgbFloat, width, height, scene, notify) {
   for (let i = 0; i < pixelCount; i++) {
     const w = wSum[i] > 0 ? wSum[i] : 1;
     const idx = i * 3;
-    const dL = accL[i] / w;
-    const dA = accA[i] / w;
-    const dB = accB[i] / w;
-    // Clean chroma harder in shadows where digital color noise hides
-    const shadowBoost = 1 + 0.35 * (1 - smoothstep(10, 40, lab[idx]));
-    const cb = clamp(chromaBlend * shadowBoost, 0.35, 0.85);
-    lab[idx] = lab[idx] * (1 - lumaBlend) + dL * lumaBlend;
-    lab[idx + 1] = lab[idx + 1] * (1 - cb) + dA * cb;
-    lab[idx + 2] = lab[idx + 2] * (1 - cb) + dB * cb;
+    const shadowBoost = 1 + 0.3 * (1 - smoothstep(10, 42, lab[idx]));
+    const cb = clamp(chromaBlend * shadowBoost, 0.25, 0.82);
+    lab[idx + 1] = lab[idx + 1] * (1 - cb) + (accA[i] / w) * cb;
+    lab[idx + 2] = lab[idx + 2] * (1 - cb) + (accB[i] / w) * cb;
   }
 
+  const cleanFloat = labToRgbFloat(lab, pixelCount);
   notify("denoise", "done", 100);
-  return lab;
+  return cleanFloat;
+}
+
+/**
+ * Stage 3: Retinexformer FiveK neural retouching (Apache-2.0, MIT-Adobe FiveK).
+ * Runs the transformer at an adaptive working resolution (<= 384px) and transfers
+ * its learned low-frequency illumination & color residual onto the FULL-resolution image.
+ */
+async function runRetinexformerStage(workingFloat, width, height, scene, strength, requestId) {
+  if (!fs.existsSync(RETINEX_MODEL_PATH)) {
+    return { applied: false };
+  }
+  try {
+    const pixelCount = width * height;
+    const inBytes = rgbFloatToBytes(workingFloat, pixelCount);
+    const res = await runRgbNetResized(RETINEX_MODEL_PATH, inBytes, width, height, 384, 16);
+
+    // Stronger blend on dim/flat photos, balanced on already-bright vivid shots.
+    // Subtle(0.65) -> ~0.55, Balanced(1.0) -> ~0.82, Vivid(1.4) -> 1.0
+    const sceneFactor = scene.p50 < 95 ? 1.06 : scene.p50 > 165 ? 0.84 : 1.0;
+    const blend = clamp(strength * 0.82 * sceneFactor, 0.35, 1.0);
+    await applyResidualAtFullRes(workingFloat, width, height, res, blend);
+    return { applied: true, blend };
+  } catch (error) {
+    console.warn(`[${requestId}] Retinexformer fallback:`, error?.message || error);
+    return { applied: false };
+  }
 }
 
 function gaussianBlur1D(src, width, height, sigma) {
@@ -583,58 +637,6 @@ function gaussianBlur1D(src, width, height, sigma) {
   return out;
 }
 
-/**
- * Edge-aware local tone base (fast bilateral approximation on L* luminance).
- * Gives genuine 3D micro-depth without creating bright white halos around dark fur/edges!
- */
-function edgeAwareBase(lum, width, height, radius, rangeSigma) {
-  const step = Math.max(2, Math.round(radius / 3));
-  const out = new Float32Array(width * height);
-  const invRangeSq2 = 1 / (2 * rangeSigma * rangeSigma);
-
-  for (let y = 0; y < height; y++) {
-    const row = y * width;
-    for (let x = 0; x < width; x++) {
-      const c = lum[row + x];
-      let sum = c * 1.5;
-      let wSum = 1.5;
-
-      // 12-tap sparse edge-aware neighborhood (zero per-pixel allocation)
-      const y0 = Math.max(0, y - step);
-      const y1 = Math.min(height - 1, y + step);
-      const x0 = Math.max(0, x - step);
-      const x1 = Math.min(width - 1, x + step);
-      const y2 = Math.max(0, y - radius);
-      const y3 = Math.min(height - 1, y + radius);
-      const x2 = Math.max(0, x - radius);
-      const x3 = Math.min(width - 1, x + radius);
-
-      const addSample = (s, weight) => {
-        const d = s - c;
-        const w = weight * Math.exp(-(d * d) * invRangeSq2);
-        sum += s * w;
-        wSum += w;
-      };
-
-      addSample(lum[y0 * width + x], 1.0);
-      addSample(lum[y1 * width + x], 1.0);
-      addSample(lum[row + x0], 1.0);
-      addSample(lum[row + x1], 1.0);
-      addSample(lum[y2 * width + x], 0.6);
-      addSample(lum[y3 * width + x], 0.6);
-      addSample(lum[row + x2], 0.6);
-      addSample(lum[row + x3], 0.6);
-      addSample(lum[y0 * width + x0], 0.7);
-      addSample(lum[y0 * width + x1], 0.7);
-      addSample(lum[y1 * width + x0], 0.7);
-      addSample(lum[y1 * width + x1], 0.7);
-
-      out[row + x] = sum / wSum;
-    }
-  }
-  return out;
-}
-
 function computeSkinColorMask(rgbFloat, width, height) {
   const pixelCount = width * height;
   const skin = new Float32Array(pixelCount);
@@ -657,7 +659,7 @@ function computeSkinColorMask(rgbFloat, width, height) {
 }
 
 /**
- * Stage 3: Bundled SegFormer ADE20K scene & person segmentation.
+ * Stage 4: Bundled SegFormer ADE20K scene & person segmentation.
  */
 async function buildSceneAndSkinMasks(rgbFloat, width, height, requestId) {
   const pixelCount = width * height;
@@ -666,12 +668,8 @@ async function buildSceneAndSkinMasks(rgbFloat, width, height, requestId) {
   const skinColorMask = computeSkinColorMask(rgbFloat, width, height);
 
   try {
-    const session = await getSceneSession();
-    const maskRgb = Buffer.allocUnsafe(pixelCount * 3);
-    for (let i = 0; i < pixelCount * 3; i++) {
-      const v = Math.round(rgbFloat[i] * 255);
-      maskRgb[i] = v < 0 ? 0 : v > 255 ? 255 : v;
-    }
+    const session = await loadSession(SCENE_MODEL_PATH);
+    const maskRgb = rgbFloatToBytes(rgbFloat, pixelCount);
 
     const size = 512;
     const { data: resized } = await sharp(maskRgb, {
@@ -693,12 +691,12 @@ async function buildSceneAndSkinMasks(rgbFloat, width, height, requestId) {
       inputData[planeSize * 2 + i] = (resized[srcIdx + 2] / 255 - mean[2]) / std[2];
     }
 
-    const inputName = session.inputNames[0];
-    const tensor = new ort.Tensor("float32", inputData, [1, 3, size, size]);
-    const outputs = await session.run({ [inputName]: tensor });
+    const outputs = await session.run({
+      [session.inputNames[0]]: new ort.Tensor("float32", inputData, [1, 3, size, size]),
+    });
     const logits = outputs[session.outputNames[0]];
 
-    if (logits && logits.dims && logits.dims.length === 4) {
+    if (logits?.dims?.length === 4) {
       const [, d1, d2, d3] = logits.dims;
       const isNCHW = d1 === 150;
       const numClasses = isNCHW ? d1 : d3;
@@ -760,120 +758,180 @@ async function buildSceneAndSkinMasks(rgbFloat, width, height, requestId) {
 }
 
 /**
- * Stage 4: Apple Photonic-style Filmic Tone Mapping & Halo-Free Local Contrast.
- * - NEVER blows out balanced photos or clips highlights!
- * - Deepens hazy blacks cleanly while keeping velvet shadow depth.
- * - Uses edge-aware local contrast so eyes/fur/architecture pop cleanly in 3D.
+ * Stage 5 (Opt-in): Compact Real-ESRGAN General v3 tiled neural detail restoration.
+ * Runs 4× super-resolution on overlapping tiles (capped working resolution for CPU speed),
+ * then supersamples cleanly back to native dimensions for crisp, clean, zero-noise detail.
  */
-function toneMapLab(lab, skyMask, skinMask, width, height, scene, strength) {
-  const pixelCount = width * height;
-  const lum = new Float32Array(pixelCount);
+async function runDetailRestoreStage(
+  workingFloat,
+  skinMask,
+  width,
+  height,
+  strength,
+  notify,
+  requestId,
+) {
+  if (!fs.existsSync(DETAIL_MODEL_PATH)) {
+    return false;
+  }
+  try {
+    const session = await loadSession(DETAIL_MODEL_PATH);
+    const inBytes = rgbFloatToBytes(workingFloat, width * height);
 
-  // Subtle dehaze anchor ONLY when real atmospheric haze exists
-  const blackPull = scene.hazeNeed * Math.min(0.08, (scene.p02 / 255) * 0.42) * strength;
-  const contrastGain = 1 + (0.055 + scene.contrastNeed * 0.12) * strength;
-  const highlightRoll = (0.045 + scene.highlightProtectNeed * 0.075) * strength;
-  const skyDepth = 0.045 * strength;
+    const scale = Math.min(1, ESR_MAX_WORKING_SIDE / Math.max(width, height));
+    const rw = Math.max(32, Math.round(width * scale));
+    const rh = Math.max(32, Math.round(height * scale));
+    const { data: src } = await sharp(inBytes, { raw: { width, height, channels: 3 } })
+      .resize(rw, rh, { fit: "fill", kernel: "lanczos3" })
+      .raw()
+      .toBuffer({ resolveWithObject: true });
 
-  // Center S-curve around the photo's own mid-key (never darkens bright food/portraits!)
-  const pivot = clamp(scene.p50 / 255, 0.42, 0.56);
+    const outW = rw * 4;
+    const outH = rh * 4;
+    const accR = new Float32Array(outW * outH);
+    const accG = new Float32Array(outW * outH);
+    const accB = new Float32Array(outW * outH);
+    const wSum = new Float32Array(outW * outH);
 
-  for (let i = 0; i < pixelCount; i++) {
-    let l = clamp01(lab[i * 3] / 100);
+    const startsY = tileStarts(rh, ESR_TILE_SIZE, ESR_TILE_OVERLAP);
+    const startsX = tileStarts(rw, ESR_TILE_SIZE, ESR_TILE_OVERLAP);
+    const totalTiles = startsY.length * startsX.length;
+    let tileNumber = 0;
 
-    // Clear haze gently without crushing true blacks
-    if (blackPull > 0.002) {
-      l = clamp01((l - blackPull) / Math.max(0.75, 1 - blackPull));
+    for (const sy of startsY) {
+      const tileH = Math.min(ESR_TILE_SIZE, rh - sy);
+      for (const sx of startsX) {
+        const tileW = Math.min(ESR_TILE_SIZE, rw - sx);
+        tileNumber++;
+
+        const plane = tileW * tileH;
+        const tileInp = new Float32Array(3 * plane);
+        for (let ty = 0; ty < tileH; ty++) {
+          const srcRow = ((sy + ty) * rw + sx) * 3;
+          const dstRow = ty * tileW;
+          for (let tx = 0; tx < tileW; tx++) {
+            const s = srcRow + tx * 3;
+            const d = dstRow + tx;
+            tileInp[d] = src[s] / 255;
+            tileInp[plane + d] = src[s + 1] / 255;
+            tileInp[plane * 2 + d] = src[s + 2] / 255;
+          }
+        }
+
+        const outputs = await session.run({
+          [session.inputNames[0]]: new ort.Tensor("float32", tileInp, [1, 3, tileH, tileW]),
+        });
+        const outData = outputs[session.outputNames[0]].data;
+
+        const oTileW = tileW * 4;
+        const oTileH = tileH * 4;
+        const oPlane = oTileW * oTileH;
+        const oSy = sy * 4;
+        const oSx = sx * 4;
+        const tileWeights = buildTileWeights(oTileH, oTileW, oSy, oSx, outH, outW, ESR_TILE_OVERLAP * 4);
+
+        for (let ty = 0; ty < oTileH; ty++) {
+          const gy = oSy + ty;
+          const gRow = gy * outW + oSx;
+          const tRow = ty * oTileW;
+          for (let tx = 0; tx < oTileW; tx++) {
+            const p = gRow + tx;
+            const tp = tRow + tx;
+            const tw = tileWeights[tp];
+            accR[p] += clamp01(outData[tp]) * tw;
+            accG[p] += clamp01(outData[oPlane + tp]) * tw;
+            accB[p] += clamp01(outData[oPlane * 2 + tp]) * tw;
+            wSum[p] += tw;
+          }
+        }
+
+        notify("detail", "running", (tileNumber / totalTiles) * 100);
+        await yieldEventLoop();
+      }
     }
 
-    // Only apply velvet toe when photo isn't already dark/underexposed
-    const toeAmount = 0.014 * (1 - scene.exposureLiftNeed) * strength;
-    const toe = toeAmount * (1 - smoothstep(0.02, 0.22, l));
-    // Gentle mid-shadow lift for genuinely underexposed photos
-    const lift = scene.exposureLiftNeed * 0.07 * strength * smoothstep(0.01, 0.16, l) * (1 - smoothstep(0.35, 0.65, l));
-    // Smooth highlight shoulder starting at 0.72 (protects white highlights without dimming midtones)
-    const hMask = smoothstep(0.72, 0.99, l);
-    const hDiff = Math.max(0, (l - 0.72) / 0.28);
-    const shoulder = highlightRoll * hMask * hDiff * hDiff;
-    // Extra subtle sky density on SegFormer sky mask
-    const sky = skyDepth * clamp01(skyMask[i]) * smoothstep(0.35, 0.85, l);
-
-    // Balanced S-curve around natural pivot (preserves photo's key exposure!)
-    const toned = l + lift - toe - shoulder - sky;
-    const c = toned - pivot;
-    const sCurved = pivot + c * contrastGain * (1 - 0.42 * c * c);
-    lum[i] = clamp01(sCurved);
-  }
-
-  // Halo-free edge-aware micro-clarity (adds crisp iPhone Pro / Leica depth!)
-  const radius = clamp(Math.round(Math.min(width, height) * 0.02), 6, 18);
-  const base = edgeAwareBase(lum, width, height, radius, 0.12);
-  const clarityGain = (0.18 + scene.contrastNeed * 0.14) * Math.min(1.3, strength);
-
-  for (let i = 0; i < pixelCount; i++) {
-    const idx = i * 3;
-    const oldL = Math.max(1e-3, lab[idx]);
-    const detail = clamp(lum[i] - base[i], -0.08, 0.08);
-    // Protect skin from harsh texture & taper off in deep blacks/pure whites
-    const midMask = smoothstep(0.05, 0.22, lum[i]) * (1 - smoothstep(0.84, 0.98, lum[i]));
-    const protect = (1 - clamp01(skinMask[i]) * 0.72) * midMask;
-    const newL = clamp01(lum[i] + detail * clarityGain * protect) * 100;
-    lab[idx] = newL;
-
-    // Hue- & gamut-safe chroma coupling: when contrast deepens a saturated color,
-    // scale (a*, b*) gently so green/blue channels never slam to 0 (no posterized peppers!)
-    const ratio = newL / oldL;
-    if (ratio < 1.0) {
-      const chromaScale = Math.max(0.72, 1 - (1 - ratio) * 0.75);
-      lab[idx + 1] *= chromaScale;
-      lab[idx + 2] *= chromaScale;
+    const upRgb = Buffer.allocUnsafe(outW * outH * 3);
+    for (let i = 0; i < outW * outH; i++) {
+      const w = wSum[i] > 0 ? wSum[i] : 1;
+      const d = i * 3;
+      upRgb[d] = Math.round(clamp01(accR[i] / w) * 255);
+      upRgb[d + 1] = Math.round(clamp01(accG[i] / w) * 255);
+      upRgb[d + 2] = Math.round(clamp01(accB[i] / w) * 255);
     }
-  }
-}
 
-function labInSrgbGamut(L, a, b) {
-  labToLinearRgbInto(L, a, b, LAB_RGB_SCRATCH);
-  const r = LAB_RGB_SCRATCH[0];
-  const g = LAB_RGB_SCRATCH[1];
-  const bl = LAB_RGB_SCRATCH[2];
-  return r >= 0 && r <= 1 && g >= 0 && g <= 1 && bl >= 0 && bl <= 1;
+    // Supersampled 4× -> 1× downscale for pristine anti-aliased edge clarity
+    const restored = await sharp(upRgb, { raw: { width: outW, height: outH, channels: 3 } })
+      .resize(width, height, { fit: "fill", kernel: "lanczos3" })
+      .raw()
+      .toBuffer();
+
+    // Blend gently so fur/skin stay photorealistic rather than overly painterly
+    const baseBlend = clamp(0.32 + strength * 0.24, 0.35, 0.72);
+    const pixelCount = width * height;
+    for (let i = 0; i < pixelCount; i++) {
+      const b = baseBlend * (1 - clamp01(skinMask[i]) * 0.45);
+      const invB = 1 - b;
+      const d = i * 3;
+      workingFloat[d] = clamp01(workingFloat[d] * invB + (restored[d] / 255) * b);
+      workingFloat[d + 1] = clamp01(workingFloat[d + 1] * invB + (restored[d + 1] / 255) * b);
+      workingFloat[d + 2] = clamp01(workingFloat[d + 2] * invB + (restored[d + 2] / 255) * b);
+    }
+    return true;
+  } catch (error) {
+    console.warn(`[${requestId}] Real-ESRGAN fallback:`, error?.message || error);
+    return false;
+  }
 }
 
 /**
- * Stage 5: Filmic Gamut-Safe Color Science.
- * - Boosts muted tones gracefully (adaptive vibrance).
- * - Mathematical sRGB gamut guard: NEVER clips saturated reds/greens/blues to 0 or 255!
- * - Natural, flattering skin tone protection.
+ * Stage 6: Gamut-safe finish — gentle sky depth, skin warmth protection,
+ * subtle halo-free sharpening (when Detail Boost is off), and sRGB gamut guard.
  */
-function adjustLabColor(lab, skyMask, personMask, skinMask, skinColorMask, pixelCount, scene, strength) {
-  const vibStrength = (0.06 + scene.vibranceNeed * 0.22) * strength;
-  const skyBoost = 0.14 * strength;
-  const skyCoolB = -1.2 * strength;
-  const skinWarmA = 0.55 * Math.min(1.2, strength);
-  const skinWarmB = 0.75 * Math.min(1.2, strength);
+function finishLabAndDither(
+  workingFloat,
+  alpha,
+  skyMask,
+  personMask,
+  skinMask,
+  skinColorMask,
+  width,
+  height,
+  scene,
+  strength,
+  detailBoostApplied,
+) {
+  const pixelCount = width * height;
+  const lab = rgbFloatToLab(workingFloat, pixelCount);
+
+  const skyDepth = 0.04 * Math.min(1.3, strength);
+  const skyBoost = 0.12 * Math.min(1.3, strength);
+  const skyCoolB = -1.0 * Math.min(1.3, strength);
+  const vibBoost = (0.03 + scene.vibranceNeed * 0.08) * Math.min(1.3, strength);
+  const skinWarmA = 0.35 * Math.min(1.2, strength);
+  const skinWarmB = 0.45 * Math.min(1.2, strength);
 
   for (let i = 0; i < pixelCount; i++) {
     const idx = i * 3;
     const L = lab[idx];
-    const skin = clamp01(Math.max(skinMask[i], personMask[i] * skinColorMask[i]));
-    const sky = clamp01(skyMask[i]);
     const a = lab[idx + 1];
     const b = lab[idx + 2];
+    const sky = clamp01(skyMask[i]);
+    const skin = clamp01(Math.max(skinMask[i], personMask[i] * skinColorMask[i]));
     const chroma = Math.hypot(a, b);
 
-    // Smooth gamut knee: strong on dull colors (chroma < 20), near-zero on vivid colors (> 50)
-    const vibMask = 1 - smoothstep(14, 52, chroma);
-    const vibrance = (vibStrength * vibMask + skyBoost * sky) * (1 - skin * 0.88);
+    // Subtle sky density on SegFormer sky mask + soft highlight protection
+    const skyDarken = skyDepth * sky * smoothstep(35, 85, L) * 100;
+    const newL = clamp(L - skyDarken, 0, 100);
 
-    // Very gentle optical density on rich mid-bright colors (never crushes peppers!)
-    const richDensity = smoothstep(38, 78, chroma) * (1 - skin * 0.9) * smoothstep(30, 70, L);
-    const newL = clamp(L - richDensity * 0.9 * strength, 0, 100);
+    // Gentle muted-tone polish (leaves already-vivid colors untouched)
+    const vibMask = 1 - smoothstep(16, 52, chroma);
+    const vib = (vibBoost * vibMask + skyBoost * sky) * (1 - skin * 0.85);
+    let outA = a * (1 + vib) * (1 - skin) + (a * 0.995 + skinWarmA) * skin;
+    let outB =
+      (b * (1 + vib) + skyCoolB * sky * (1 - skin)) * (1 - skin) +
+      (b * 0.995 + skinWarmB) * skin;
 
-    let outA = (a * (1 + vibrance)) * (1 - skin) + (a * 0.99 + skinWarmA) * skin;
-    let outB = (b * (1 + vibrance) + skyCoolB * sky * (1 - skin)) * (1 - skin) + (b * 0.99 + skinWarmB) * skin;
-
-    // Mathematical gamut safeguard: smoothly compress chroma back inside the sRGB cube
-    // (guarantees zero hard RGB clipping or blotchy posterization on glossy reds/greens!)
+    // Mathematical sRGB gamut guard: never clip saturated reds/greens/blues
     if (!labInSrgbGamut(newL, outA, outB)) {
       let lo = 0;
       let hi = 1;
@@ -890,63 +948,42 @@ function adjustLabColor(lab, skyMask, personMask, skinMask, skinColorMask, pixel
     lab[idx + 1] = outA;
     lab[idx + 2] = outB;
   }
-}
 
-/**
- * Stage 6: Deep-Fusion-style Halo-Free Luminance Sharpening.
- * Asymmetric overshoot clamp suppresses white halos while keeping crisp dark micro-edges,
- * and scales down automatically on already-sharp subjects like fur & foliage.
- */
-function sharpenLabDetails(lab, skinMask, width, height, scene, strength) {
-  const pixelCount = width * height;
-  const lum = new Float32Array(pixelCount);
-  for (let i = 0; i < pixelCount; i++) {
-    lum[i] = lab[i * 3] / 100;
-  }
+  // Light halo-free edge sharpening only when neural Real-ESRGAN detail boost wasn't applied
+  if (!detailBoostApplied) {
+    const lum = new Float32Array(pixelCount);
+    for (let i = 0; i < pixelCount; i++) lum[i] = lab[i * 3] / 100;
+    const softened = gaussianBlur1D(lum, width, height, 0.8);
+    const gainScale = (0.28 + scene.sharpenNeed * 0.48) * Math.min(1.25, strength);
+    const posCap = 0.016 * Math.min(1.25, strength);
+    const negCap = 0.022 * Math.min(1.25, strength);
+    const noiseFloor = 0.018 + clamp(scene.noiseLevel * 0.004, 0, 0.028);
 
-  const softened = gaussianBlur1D(lum, width, height, 0.85);
-  // Adaptive gain: crisp on soft photos, subtle & refined on razor-sharp photos
-  const gainScale = (0.34 + scene.sharpenNeed * 0.62) * Math.min(1.35, strength);
-  const posCap = 0.018 * Math.min(1.3, strength); // tight positive cap = zero white halos!
-  const negCap = 0.026 * Math.min(1.3, strength); // richer dark edge = Leica/iPhone optical bite!
-  const noiseFloor = 0.018 + clamp(scene.noiseLevel * 0.004, 0, 0.028);
-
-  for (let y = 0; y < height; y++) {
-    const yPrev = y > 0 ? y - 1 : 0;
-    const yNext = y < height - 1 ? y + 1 : height - 1;
-    for (let x = 0; x < width; x++) {
-      const xPrev = x > 0 ? x - 1 : 0;
-      const xNext = x < width - 1 ? x + 1 : width - 1;
-
-      const p = y * width + x;
-      const l00 = lum[yPrev * width + xPrev];
-      const l01 = lum[yPrev * width + x];
-      const l02 = lum[yPrev * width + xNext];
-      const l10 = lum[y * width + xPrev];
-      const l12 = lum[y * width + xNext];
-      const l20 = lum[yNext * width + xPrev];
-      const l21 = lum[yNext * width + x];
-      const l22 = lum[yNext * width + xNext];
-
-      const gx = -l00 + l02 - 2 * l10 + 2 * l12 - l20 + l22;
-      const gy = -l00 - 2 * l01 - l02 + l20 + 2 * l21 + l22;
-      const edgeStrength = Math.hypot(gx, gy);
-
-      // Gate out flat noise & avoid oversharpening pure specular highlights
-      const textureMask =
-        smoothstep(noiseFloor, 0.14, edgeStrength) *
-        (1 - smoothstep(0.86, 0.98, lum[p]));
-
-      const raw = lum[p] - softened[p];
-      const fine = clamp(raw, -negCap, posCap);
-      const gain = gainScale * textureMask * (1 - clamp01(skinMask[p]) * 0.85);
-      lab[p * 3] = clamp01(lum[p] + fine * gain) * 100;
+    for (let y = 0; y < height; y++) {
+      const yPrev = y > 0 ? y - 1 : 0;
+      const yNext = y < height - 1 ? y + 1 : height - 1;
+      for (let x = 0; x < width; x++) {
+        const xPrev = x > 0 ? x - 1 : 0;
+        const xNext = x < width - 1 ? x + 1 : width - 1;
+        const p = y * width + x;
+        const gx =
+          -lum[yPrev * width + xPrev] + lum[yPrev * width + xNext] -
+          2 * lum[y * width + xPrev] + 2 * lum[y * width + xNext] -
+          lum[yNext * width + xPrev] + lum[yNext * width + xNext];
+        const gy =
+          -lum[yPrev * width + xPrev] - 2 * lum[yPrev * width + x] - lum[yPrev * width + xNext] +
+          lum[yNext * width + xPrev] + 2 * lum[yNext * width + x] + lum[yNext * width + xNext];
+        const mask =
+          smoothstep(noiseFloor, 0.14, Math.hypot(gx, gy)) *
+          (1 - smoothstep(0.86, 0.98, lum[p])) *
+          (1 - clamp01(skinMask[p]) * 0.85);
+        const fine = clamp(lum[p] - softened[p], -negCap, posCap);
+        lab[p * 3] = clamp01(lum[p] + fine * gainScale * mask) * 100;
+      }
     }
   }
-}
 
-function toRgbaWithDither(rgbFloat, alpha, width, height) {
-  const pixelCount = width * height;
+  const finalRgbFloat = labToRgbFloat(lab, pixelCount);
   const rgba = new Uint8Array(pixelCount * 4);
   for (let y = 0; y < height; y++) {
     const by = (y & 7) << 3;
@@ -955,20 +992,14 @@ function toRgbaWithDither(rgbFloat, alpha, width, height) {
       const a = alpha[p];
       const dst = p * 4;
       if (a === 0) {
-        rgba[dst] = 0;
-        rgba[dst + 1] = 0;
-        rgba[dst + 2] = 0;
         rgba[dst + 3] = 0;
         continue;
       }
       const dither = (BAYER_8X8[by + (x & 7)] + 0.5) / 64 - 0.5;
       const src = p * 3;
-      const r = Math.round(clamp01(rgbFloat[src]) * 255 + dither);
-      const g = Math.round(clamp01(rgbFloat[src + 1]) * 255 + dither);
-      const b = Math.round(clamp01(rgbFloat[src + 2]) * 255 + dither);
-      rgba[dst] = clamp(r, 0, 255);
-      rgba[dst + 1] = clamp(g, 0, 255);
-      rgba[dst + 2] = clamp(b, 0, 255);
+      rgba[dst] = clamp(Math.round(clamp01(finalRgbFloat[src]) * 255 + dither), 0, 255);
+      rgba[dst + 1] = clamp(Math.round(clamp01(finalRgbFloat[src + 1]) * 255 + dither), 0, 255);
+      rgba[dst + 2] = clamp(Math.round(clamp01(finalRgbFloat[src + 2]) * 255 + dither), 0, 255);
       rgba[dst + 3] = a;
     }
   }
@@ -976,13 +1007,20 @@ function toRgbaWithDither(rgbFloat, alpha, width, height) {
 }
 
 /**
- * Runs the six-stage scene-adaptive enhancement pipeline in memory.
+ * Runs the six-stage local neural photo enhancement pipeline in memory.
+ *
+ * Stages:
+ *  1. `exposure` — Scene analysis, neutral white balance & Zero-DCE++ low-light curves
+ *  2. `denoise`  — Chroma-first edge-preserving noise cleanup (256px tiles)
+ *  3. `retinex`  — Retinexformer MIT-Adobe FiveK neural retouch (residual transfer)
+ *  4. `masks`    — SegFormer ADE20K sky/person + YCbCr skin masks
+ *  5. `detail`   — Optional Real-ESRGAN General v3 tiled detail restoration
+ *  6. `finish`   — Skin-safe gamut finish, sky depth, dithering & quality-96 JPEG
  *
  * @param {Buffer} imageBytes Raw uploaded image bytes (JPG, PNG, GIF, or WebP).
  * @param {string} [requestId="unknown"] Correlation ID used for fallback warnings.
  * @param {((stage: string, status: string, percent?: number | null) => void) | null} [progressCallback=null]
- * @param {{ strength?: number }} [options={}] Enhancement intensity (clamped to [0.4, 1.8]).
- * @returns {Promise<{ data: Buffer, width: number, height: number, meanAbsChange: number, changedPixelsPercent: number, strength: number }>}
+ * @param {{ strength?: number, detailBoost?: boolean }} [options={}]
  */
 export async function enhanceImage(
   imageBytes,
@@ -991,6 +1029,7 @@ export async function enhanceImage(
   options = {},
 ) {
   const strength = clampStrength(options.strength ?? 1.0);
+  const detailBoost = Boolean(options.detailBoost);
   const notify = (stage, status, percent = null) => {
     if (progressCallback) progressCallback(stage, status, percent);
   };
@@ -1026,6 +1065,7 @@ export async function enhanceImage(
       pages: 1,
     })
       .rotate()
+      .toColorspace("srgb")
       .ensureAlpha()
       .raw()
       .toBuffer({ resolveWithObject: true });
@@ -1051,24 +1091,31 @@ export async function enhanceImage(
     alpha[i] = rawData[s + 3];
   }
 
-  // Scene analysis (runs instantaneously)
   const scene = analyzeScene(origRgb, width, height);
+  const workingFloat = new Float32Array(pixelCount * 3);
 
-  // Stage 1: Highlight-safe adaptive exposure & white balance
+  // Stage 1: Zero-DCE++ low-light recovery (dark scenes only) + neutral white balance
   notify("exposure", "running", 0);
   await yieldEventLoop();
-  const working = blendVirtualExposures(origRgb, width, height, scene, strength);
+  await runLowLightStage(origRgb, workingFloat, width, height, scene, strength, requestId);
   notify("exposure", "done", 100);
   await yieldEventLoop();
 
-  // Stage 2: Noise-adaptive chroma-first denoising (preserves whiskers/hair!)
-  const lab = await denoiseImage(working, width, height, scene, notify);
+  // Stage 2: Chroma-first edge-preserving denoise
+  const cleanFloat = await denoiseChromaFirst(workingFloat, width, height, scene, notify);
 
-  // Stage 3: Bundled SegFormer ADE20K scene & skin masks
+  // Stage 3: Retinexformer FiveK neural retouching (residual transfer at full resolution)
+  notify("retinex", "running", 0);
+  await yieldEventLoop();
+  await runRetinexformerStage(cleanFloat, width, height, scene, strength, requestId);
+  notify("retinex", "done", 100);
+  await yieldEventLoop();
+
+  // Stage 4: SegFormer ADE20K sky & person masking
   notify("masks", "running", 0);
   await yieldEventLoop();
   const { skyMask, personMask, skinMask, skinColorMask } = await buildSceneAndSkinMasks(
-    working,
+    cleanFloat,
     width,
     height,
     requestId,
@@ -1076,29 +1123,42 @@ export async function enhanceImage(
   notify("masks", "done", 100);
   await yieldEventLoop();
 
-  // Stage 4: Filmic HDR tone mapping + halo-free edge-aware micro-clarity
-  notify("tone", "running", 0);
+  // Stage 5: Optional compact Real-ESRGAN General v3 tiled detail restoration
+  notify("detail", "running", 0);
   await yieldEventLoop();
-  toneMapLab(lab, skyMask, skinMask, width, height, scene, strength);
-  notify("tone", "done", 100);
+  let detailBoostApplied = false;
+  if (detailBoost) {
+    detailBoostApplied = await runDetailRestoreStage(
+      cleanFloat,
+      skinMask,
+      width,
+      height,
+      strength,
+      notify,
+      requestId,
+    );
+  }
+  notify("detail", "done", 100);
   await yieldEventLoop();
 
-  // Stage 5: Gamut-safe filmic vibrance & color density
-  notify("color", "running", 0);
+  // Stage 6: Gamut-safe finish, sky depth, Bayer dithering & JPEG encode
+  notify("finish", "running", 0);
   await yieldEventLoop();
-  adjustLabColor(lab, skyMask, personMask, skinMask, skinColorMask, pixelCount, scene, strength);
-  notify("color", "done", 100);
-  await yieldEventLoop();
+  const enhancedRgba = finishLabAndDither(
+    cleanFloat,
+    alpha,
+    skyMask,
+    personMask,
+    skinMask,
+    skinColorMask,
+    width,
+    height,
+    scene,
+    strength,
+    detailBoostApplied,
+  );
+  notify("finish", "done", 100);
 
-  // Stage 6: Asymmetric halo-free Deep-Fusion-style sharpening
-  notify("sharpen", "running", 0);
-  await yieldEventLoop();
-  sharpenLabDetails(lab, skinMask, width, height, scene, strength);
-  const finalRgbFloat = labToRgbFloat(lab, pixelCount);
-  const enhancedRgba = toRgbaWithDither(finalRgbFloat, alpha, width, height);
-  notify("sharpen", "done", 100);
-
-  // Exact pixel change metrics
   let diffSum = 0;
   let changedPixels = 0;
   const whiteCompositedRgb = Buffer.allocUnsafe(pixelCount * 3);
@@ -1134,5 +1194,6 @@ export async function enhanceImage(
     meanAbsChange,
     changedPixelsPercent,
     strength,
+    detailBoostApplied,
   };
 }

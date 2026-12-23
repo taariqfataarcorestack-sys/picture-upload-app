@@ -1,14 +1,14 @@
 # Picture Studio
 
-Picture Studio is a Node.js and Express web app for uploading, enhancing, comparing, and downloading photos using a six-stage, scene-adaptive computational photography pipeline. Uploaded images are processed in memory and are never written to disk by the server.
+Picture Studio is a Node.js and Express web app for uploading, enhancing, comparing, and downloading photos using a **100% free, local, six-stage neural photo enhancement pipeline** (~16.1 MB total ONNX weights). Uploaded images are processed in memory and are never written to disk or sent to any cloud API.
 
 ## Features
 
 - **Darkroom editing workspace** with drag-and-drop upload, live scanning progress across all six stages, and reduced-motion support.
 - **Interactive comparison & final showcase**: switch between Before/After split slider and side-by-side views, inspect a standalone final enhanced photo, or flip Original/Enhanced in the full-screen lightbox.
-- **Instant preset re-processing**: toggle between **Subtle** (`0.65`), **Balanced** (`1.0`), and **Vivid** (`1.4`) directly in the Results header or click **Re-enhance**.
+- **Instant preset & Detail+ re-processing**: toggle between **Subtle** (`0.65`), **Balanced** (`1.0`), and **Vivid** (`1.4`), and switch **Fast** vs **Detail+** (optional Real-ESRGAN General v3 tiled restoration) directly in the Results header.
 - **High-quality downloads**: server returns a `4:4:4` quality-96 JPEG; the browser also offers a client-side PNG export converted from the enhanced output.
-- **Bundled local segmentation**: uses the local SegFormer ADE20K ONNX model for sky and person masking with graceful fallback to heuristic masks if unavailable.
+- **Four local Hugging Face ONNX models**: `Zero-DCE++` (low-light curves), `Retinexformer FiveK` (pro photographer tone/color retouching), `SegFormer ADE20K` (sky & person masking), and optional `Real-ESRGAN General v3` (detail restoration).
 
 ## Build & run
 
