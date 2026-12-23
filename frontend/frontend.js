@@ -114,10 +114,6 @@ function revokeEnhancedUrls() {
   enhancedPngUrl = null;
 }
 
-function setActionButtonsBusy(_busy) {
-  // Autonomous pipeline runs automatically; no manual enhance/preset buttons to toggle.
-}
-
 function setLightboxVersion(version) {
   const showEnhanced = version === "enhanced" && Boolean(enhancedImageUrl);
   if (showEnhanced) {
@@ -343,25 +339,15 @@ async function readServiceError(response) {
   return `Service returned HTTP ${response.status}.`;
 }
 
-function applyEnhancementStartMessage() {
-  return "Diagnosing scene exposure, warmth & optical sharpness...";
-}
-
 async function applyEnhancement({ scrollToResult = true } = {}) {
   if (!currentFile || isProcessing) return;
   const runVersion = selectionVersion;
-  const isRefresh = !comparison.hidden && Boolean(enhancedImageUrl);
   isProcessing = true;
-  setActionButtonsBusy(true);
   stageFrame.classList.add("is-processing");
-  if (isRefresh) {
-    comparison.classList.add("is-refreshing");
-  } else {
-    comparison.hidden = true;
-  }
+  comparison.hidden = true;
   processingSteps.hidden = false;
   resetProcessingSteps();
-  setProcessingStatus(applyEnhancementStartMessage(), "indeterminate");
+  setProcessingStatus("Diagnosing scene exposure, warmth & optical sharpness...", "indeterminate");
 
   const temporaryUrls = [];
   const requestId = createRequestId();
@@ -413,7 +399,6 @@ async function applyEnhancement({ scrollToResult = true } = {}) {
     temporaryUrls.push(pngUrl);
     if (runVersion !== selectionVersion) return;
 
-    const previousMode = comparisonMode;
     clearEnhancedOutput();
     enhancedImageUrl = jpegUrl;
     enhancedPngUrl = pngUrl;
@@ -426,7 +411,7 @@ async function applyEnhancement({ scrollToResult = true } = {}) {
     splitAfterImage.src = enhancedImageUrl;
     finalEnhancedImage.src = enhancedImageUrl;
 
-    setComparisonView(isRefresh ? previousMode : "split");
+    setComparisonView("split");
     downloadPngLink.href = enhancedPngUrl;
     downloadPngLink.download = `${baseName}-enhanced.png`;
     downloadJpegLink.href = enhancedImageUrl;
@@ -448,13 +433,13 @@ async function applyEnhancement({ scrollToResult = true } = {}) {
     comparison.hidden = false;
     setProcessingStatus("Enhancement complete.", 100);
 
-    // Smoothly scroll on first run and replay reveal wipe
+    // Smoothly scroll to the reveal showcase and play the wipe sweep
     requestAnimationFrame(() => {
-      if (scrollToResult && !isRefresh) {
+      if (scrollToResult) {
         comparison.scrollIntoView({ behavior: reducedMotion ? "auto" : "smooth", block: "start" });
       }
       if (comparisonMode === "split") {
-        setTimeout(playRevealSweep, reducedMotion ? 0 : (isRefresh ? 80 : 260));
+        setTimeout(playRevealSweep, reducedMotion ? 0 : 260);
       }
     });
   } catch (error) {
@@ -467,9 +452,7 @@ async function applyEnhancement({ scrollToResult = true } = {}) {
     await progressTask;
     for (const url of temporaryUrls) URL.revokeObjectURL(url);
     stageFrame.classList.remove("is-processing");
-    comparison.classList.remove("is-refreshing");
     isProcessing = false;
-    setActionButtonsBusy(false);
   }
 }
 

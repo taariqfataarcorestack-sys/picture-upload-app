@@ -18,7 +18,7 @@ const ESR_MAX_WORKING_SIDE = 960;
 const MAX_4K_SIDE = 3840;
 const RETINEX_BORDER_PAD = 8;
 
-const MODEL_DIR = path.join(__dirname, "models");
+const MODEL_DIR = path.join(__dirname, "..", "models");
 const ZERO_DCE_MODEL_PATH = path.join(MODEL_DIR, "zero-dce-pp.onnx");
 const RETINEX_MODEL_PATH = path.join(MODEL_DIR, "retinexformer.onnx");
 const SCENE_MODEL_PATH = path.join(MODEL_DIR, "segformer_ade20k_quantized.onnx");
@@ -77,25 +77,30 @@ function loadSession(modelPath) {
     executionMode: "sequential",
   }).catch((error) => {
     sessionPromises.delete(modelPath);
+    modelHealthCache.set(modelPath, false);
     throw error;
   });
   sessionPromises.set(modelPath, promise);
   return promise;
 }
 
+const modelHealthCache = new Map();
+
 /** Returns availability flags for all local ONNX models. */
 export function getModelAvailability() {
+  const check = (p) => fs.existsSync(p) && modelHealthCache.get(p) !== false;
   return {
-    zeroDce: fs.existsSync(ZERO_DCE_MODEL_PATH),
-    retinexformer: fs.existsSync(RETINEX_MODEL_PATH),
-    segformer: fs.existsSync(SCENE_MODEL_PATH),
-    realEsrgan: fs.existsSync(DETAIL_MODEL_PATH),
+    zeroDce: check(ZERO_DCE_MODEL_PATH),
+    retinexformer: check(RETINEX_MODEL_PATH),
+    segformer: check(SCENE_MODEL_PATH),
+    realEsrgan: check(DETAIL_MODEL_PATH),
   };
 }
 
 /** Returns true when at least the primary Retinexformer model or SegFormer is bundled. */
 export function hasSceneModel() {
-  return fs.existsSync(SCENE_MODEL_PATH) || fs.existsSync(RETINEX_MODEL_PATH);
+  const isOk = (p) => fs.existsSync(p) && modelHealthCache.get(p) !== false;
+  return isOk(SCENE_MODEL_PATH) || isOk(RETINEX_MODEL_PATH);
 }
 
 function yieldEventLoop() {
@@ -113,13 +118,6 @@ function clamp01(v) {
 
 function clamp(v, lo, hi) {
   return v < lo ? lo : v > hi ? hi : v;
-}
-
-/** Clamps user enhancement strength into the supported [0.4, 1.8] range. */
-export function clampStrength(value) {
-  const n = Number(value);
-  if (!Number.isFinite(n)) return 1.0;
-  return clamp(n, 0.4, 1.8);
 }
 
 function srgbToLinearScalar(c) {
@@ -346,21 +344,21 @@ async function applyResidualAtFullRes(
       const minC = Math.min(r0, g0, b0);
       const lum = r0 * 0.2126 + g0 * 0.7152 + b0 * 0.0722;
       const chroma = maxC - minC;
-      // Gently tame positive lift in already-bright highlights & neon-saturated colors
-      const hiGuard = 1 - smoothstep(0.62, 0.94, maxC) * 0.58;
-      const satGuard = 1 - smoothstep(0.38, 0.85, chroma) * 0.35;
+      // Strictly protect already-bright highlights (wedding dresses, skin speculars, glossy peppers)
+      const hiGuard = 1 - smoothstep(0.54, 0.88, maxC) * 0.84;
+      const satGuard = 1 - smoothstep(0.36, 0.82, chroma) * 0.45;
       const dLum = dr * 0.2126 + dg * 0.7152 + db * 0.0722;
       if (dLum > 0) {
         localBlend *= hiGuard * satGuard;
       }
-      // Keep deep blacks silky without muddying them
-      if (lum < 0.08 && dLum < 0) {
-        localBlend *= 0.5;
+      // Keep deep blacks rich without crushing suits/hair into pure black
+      if (lum < 0.14 && dLum < 0) {
+        localBlend *= smoothstep(0.02, 0.14, lum) * 0.45;
       }
       // Compress extreme positive push so glossy reds/greens stay jewel-toned
-      dr = dr > 0 ? dr * (1 - smoothstep(0.14, 0.42, dr) * 0.4) : dr;
-      dg = dg > 0 ? dg * (1 - smoothstep(0.14, 0.42, dg) * 0.4) : dg;
-      db = db > 0 ? db * (1 - smoothstep(0.14, 0.42, db) * 0.4) : db;
+      dr = dr > 0 ? dr * (1 - smoothstep(0.10, 0.35, dr) * 0.55) : dr;
+      dg = dg > 0 ? dg * (1 - smoothstep(0.10, 0.35, dg) * 0.55) : dg;
+      db = db > 0 ? db * (1 - smoothstep(0.10, 0.35, db) * 0.55) : db;
     }
 
     workingFloat[idx] = clamp01(r0 + dr * localBlend);
@@ -519,22 +517,25 @@ function analyzeScene(rgb, width, height) {
     profileLabel = "Bright Daylight";
   }
 
-  // Dynamic enhancement strength calibrated automatically per image
-  let autoStrength = 0.95;
-  if (sceneProfile === "low_light_night" || sceneProfile === "low_light_neon") autoStrength = 1.12;
-  else if (sceneProfile === "high_contrast_hdr") autoStrength = 0.96;
-  else if (sceneProfile === "vivid_subject") autoStrength = 0.78;
-  else if (sceneProfile === "high_key_daylight") autoStrength = 0.82;
+  // Dynamic enhancement strength calibrated conservatively per scene so well-exposed photos
+  // never over-process into chalky highlights or crushed shadows.
+  let autoStrength = 0.72;
+  if (sceneProfile === "low_light_night" || sceneProfile === "low_light_neon") autoStrength = 1.02;
+  else if (sceneProfile === "high_contrast_hdr") autoStrength = 0.82;
+  else if (sceneProfile === "vivid_subject") autoStrength = 0.56;
+  else if (sceneProfile === "high_key_daylight") autoStrength = 0.52;
 
-  // Automatic Real-ESRGAN resolution & detail restoration policy
+  // Automatic Real-ESRGAN resolution & detail restoration policy (only when model file is valid)
+  const canUseEsrgan =
+    fs.existsSync(DETAIL_MODEL_PATH) && modelHealthCache.get(DETAIL_MODEL_PATH) !== false;
   let autoOutputScale = "1x";
   let autoDetailBoost = false;
   let upscaleDecision = "Native optical resolution preserved";
-  if (longSide < 1280 && width * height * 4 <= MAX_IMAGE_PIXELS) {
+  if (canUseEsrgan && longSide < 1280 && width * height * 4 <= MAX_IMAGE_PIXELS) {
     autoOutputScale = "2x";
     autoDetailBoost = true;
     upscaleDecision = "Auto 2x Real-ESRGAN restoration (low-res input)";
-  } else if (avgGrad < 10.5 && longSide <= 2200) {
+  } else if (canUseEsrgan && avgGrad < 10.5 && longSide <= 2200) {
     autoOutputScale = "1x";
     autoDetailBoost = true;
     upscaleDecision = "Auto 1x Real-ESRGAN detail recovery (soft input)";
@@ -764,13 +765,14 @@ async function runRetinexformerStage(workingFloat, width, height, scene, strengt
       RETINEX_BORDER_PAD,
     );
 
-    // Dark photos (p50 < 92) get full shadow lift (anchorExposure = 0).
-    // Well-exposed/bright photos (p50 >= 95) anchor exposure so we keep local
-    // contrast, richness, and color depth WITHOUT turning glossy peppers neon!
-    const wellExposed = smoothstep(82, 128, scene.p50);
-    const anchorExposure = wellExposed * 0.88;
-    const satSceneFactor = 1 - smoothstep(42, 88, scene.meanChroma) * 0.22;
-    const blend = clamp(strength * 0.72 * satSceneFactor, 0.3, 0.92);
+    // Dark photos (p50 < 85) get substantial FiveK shadow lift (anchorExposure ~ 0).
+    // Well-exposed/bright photos (p50 >= 115) fully anchor exposure (1.0) and dial back blend
+    // so skin, white fabric, and glossy reds/greens stay rich and unclipped.
+    const wellExposed = smoothstep(82, 118, scene.p50);
+    const anchorExposure = wellExposed * 1.0;
+    const satSceneFactor = 1 - smoothstep(38, 82, scene.meanChroma) * 0.34;
+    const expBlendFactor = 1 - wellExposed * 0.32;
+    const blend = clamp(strength * 0.68 * satSceneFactor * expBlendFactor, 0.22, 0.78);
 
     await applyResidualAtFullRes(workingFloat, width, height, res, blend, {
       anchorExposure,
@@ -785,9 +787,8 @@ async function runRetinexformerStage(workingFloat, width, height, scene, strengt
 
 /**
  * Multi-scale monotonic Local Laplacian-inspired tone mapping (Paris et al. / Indigo style).
- * Anchors deep blacks so images never look flat, gently lifts crushed shadows proportionally
- * to dynamic range, compresses bright highlights with a filmic shoulder, and clamps local
- * gradient reversals to eliminate roofline / hair HDR halos.
+ * Uses a TRUE C1-continuous hyperbolic highlight shoulder (derivative == 1.0 at knee, strictly
+ * < 1.0 above knee) so highlights are NEVER boosted or blown out.
  */
 function applyLocalLaplacianToneMap(workingFloat, width, height, scene, strength) {
   const pixelCount = width * height;
@@ -800,19 +801,19 @@ function applyLocalLaplacianToneMap(workingFloat, width, height, scene, strength
   const sigma = clamp(Math.min(width, height) / 68, 3.0, 14.0);
   const base = gaussianBlur1D(lum, width, height, sigma);
 
-  // Adaptive shadow lift: restrained so dimensional contrast stays rich
+  // Adaptive shadow lift: opens genuinely dark/high-contrast shadows while leaving daylight natural
   const shadowLift = clamp(
-    (scene.lowLightNeed * 0.28 + (scene.dynamicRange > 155 ? 0.14 : 0.05)) * Math.min(1.2, strength),
-    0.04,
-    0.34,
+    (scene.lowLightNeed * 0.28 + (scene.dynamicRange > 155 ? 0.10 : 0.02)) * Math.min(1.1, strength),
+    0.015,
+    0.30,
   );
-  // Stronger filmic shoulder whenever highlights or neon signs risk clipping
-  const highlightRolloff = clamp(0.58 + scene.clippedPct * 4.5 + scene.neonPct * 8.0, 0.56, 0.92);
-  const clarityGain = clamp((0.12 + (1 - clamp(scene.dynamicRange / 200, 0, 1)) * 0.14) * strength, 0.08, 0.24);
+  // Highlight roll-off engages softly and scales up only when clipped/neon pixels are present
+  const highlightRolloff = clamp(0.28 + scene.clippedPct * 5.0 + scene.neonPct * 9.0, 0.26, 0.88);
+  const clarityGain = clamp((0.05 + (1 - clamp(scene.dynamicRange / 200, 0, 1)) * 0.08) * strength, 0.03, 0.14);
 
-  const knee = 0.60 - highlightRolloff * 0.12;
+  const knee = scene.lowLightNeed > 0.2 ? 0.62 : 0.70;
   const span = 1 - knee;
-  const softK = 1.2 + highlightRolloff * 1.45;
+  const shoulderK = 0.55 + highlightRolloff * 0.95;
 
   for (let i = 0; i < pixelCount; i++) {
     const idx = i * 3;
@@ -821,25 +822,23 @@ function applyLocalLaplacianToneMap(workingFloat, width, height, scene, strength
     const detail = origL - bL;
 
     // Monotonic gradient-reversal clamp prevents bright white/dark halos on edges
-    const clampedDetail = clamp(detail, -0.095, 0.095);
+    const clampedDetail = clamp(detail, -0.065, 0.065);
 
-    // Shadow lift on smooth base luminance + clean black anchor
-    const shadowWeight = Math.pow(1 - clamp01(bL), 2.3);
-    let mappedBase = bL + shadowLift * 0.28 * shadowWeight * Math.sqrt(Math.max(bL, 0.0001));
-    const blackAnchor = (1 - shadowLift) * 0.022 * Math.pow(1 - clamp01(bL), 4.0);
+    // Shadow lift on smooth base luminance + very gentle black anchor (no suit crushing)
+    const shadowWeight = Math.pow(1 - clamp01(bL), 2.5);
+    let mappedBase = bL + shadowLift * 0.24 * shadowWeight * Math.sqrt(Math.max(bL, 0.0001));
+    const blackAnchor = (1 - clamp01(shadowLift * 2.5)) * 0.008 * Math.pow(1 - clamp01(bL), 4.0);
     mappedBase = Math.max(0, mappedBase - blackAnchor);
 
-    // Filmic shoulder roll-off on base illumination
+    // TRUE C1-continuous filmic highlight shoulder: slope <= 1.0 everywhere, NEVER boosts highlights
     if (mappedBase > knee) {
       const excess = mappedBase - knee;
-      const compressed = span * (1 - Math.exp(-(excess / span) * softK));
-      mappedBase = knee + compressed;
+      mappedBase = knee + (span * Math.tanh((excess * shoulderK) / span)) / shoulderK;
     }
 
     const newL = clamp01(mappedBase + clampedDetail * (1 + clarityGain));
     if (origL > 0.002) {
-      const ratio = clamp(newL / origL, 0.65, 1.55);
-      // Mix slightly toward linear luminance preservation to avoid over-saturating lifted shadows
+      const ratio = clamp(newL / origL, 0.72, 1.48);
       const gain = 1 + (ratio - 1) * 0.88;
       workingFloat[idx] = clamp01(workingFloat[idx] * gain);
       workingFloat[idx + 1] = clamp01(workingFloat[idx + 1] * gain);
@@ -1092,7 +1091,7 @@ async function buildSceneAndSkinMasks(rgbFloat, width, height, requestId) {
   };
 }
 
-/** Computes target output dimensions for `1x`, `2x`, or `4k` (max 3840px long side, <= 24 MP). */
+/** Computes target output dimensions for `1x` or `2x` (max 3840px long side, <= 24 MP). */
 function computeTargetDimensions(width, height, outputScale) {
   const longSide = Math.max(width, height);
   let targetW = width;
@@ -1100,11 +1099,6 @@ function computeTargetDimensions(width, height, outputScale) {
 
   if (outputScale === "2x") {
     const scale = Math.min(2, MAX_4K_SIDE / longSide);
-    targetW = Math.round(width * scale);
-    targetH = Math.round(height * scale);
-  } else if (outputScale === "4k") {
-    const targetLong = Math.min(MAX_4K_SIDE, Math.max(longSide, longSide * 4));
-    const scale = Math.max(1, targetLong / longSide);
     targetW = Math.round(width * scale);
     targetH = Math.round(height * scale);
   }
@@ -1120,8 +1114,8 @@ function computeTargetDimensions(width, height, outputScale) {
 
 /**
  * Stage 5: Compact Real-ESRGAN General v3 tiled neural detail restoration & upscaling.
- * Runs 4× super-resolution on overlapping tiles (capped working resolution for CPU speed),
- * then blends photorealistically onto the target dimensions (`1x`, `2x`, or true `4K`).
+ * Runs 4x super-resolution on overlapping tiles (capped working resolution for CPU speed),
+ * then blends photorealistically onto the target dimensions (`1x` or `2x`).
  */
 async function runDetailRestoreStage(
   workingFloat,
@@ -1288,8 +1282,12 @@ function finishLabAndDither(
 ) {
   const pixelCount = width * height;
 
-  // Step 6a: OkLab / AgX-inspired perceptual highlight desaturation (eliminates neon skew!)
-  const desatStrength = clamp(0.42 + scene.neonPct * 12 + scene.clippedPct * 4.2, 0.42, 0.86);
+  // Step 6a: OkLab / AgX-inspired perceptual highlight desaturation — engages ONLY near
+  // specular/clipped/neon highlights so bright peppers, skin, and dresses stay rich & glossy.
+  const hasHotHighlights = scene.neonPct > 0.005 || scene.clippedPct > 0.015;
+  const okStart = hasHotHighlights ? 0.74 : 0.83;
+  const okSpan = 1 - okStart;
+  const desatStrength = clamp(0.08 + scene.neonPct * 18 + scene.clippedPct * 5.0, 0.08, 0.78);
   for (let i = 0; i < pixelCount; i++) {
     const idx = i * 3;
     const r = srgbToLinearScalar(clamp01(workingFloat[idx]));
@@ -1305,9 +1303,9 @@ function finishLabAndDither(
     let okA = 1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s;
     let okB = 0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s;
 
-    if (okL > 0.66) {
-      const hiT = clamp((okL - 0.66) / 0.34, 0, 1);
-      const roll = 1 - hiT * hiT * desatStrength * 0.68;
+    if (okL > okStart) {
+      const hiT = clamp((okL - okStart) / okSpan, 0, 1);
+      const roll = 1 - hiT * hiT * desatStrength * 0.65;
       okA *= roll;
       okB *= roll;
 
@@ -1377,9 +1375,9 @@ function finishLabAndDither(
     const lum = new Float32Array(pixelCount);
     for (let i = 0; i < pixelCount; i++) lum[i] = lab[i * 3] / 100;
     const softened = gaussianBlur1D(lum, width, height, 0.72);
-    const gainScale = (0.24 + scene.sharpenNeed * 0.36) * Math.min(1.15, strength);
-    const posCap = 0.011 * Math.min(1.15, strength); // tight overshoot clamp eliminates white edge halos
-    const negCap = 0.016 * Math.min(1.15, strength);
+    const gainScale = (0.20 + scene.sharpenNeed * 0.30) * Math.min(1.05, strength);
+    const posCap = 0.009 * Math.min(1.05, strength); // tight overshoot clamp eliminates white edge halos
+    const negCap = 0.013 * Math.min(1.05, strength);
     const noiseFloor = 0.02 + clamp(scene.noiseLevel * 0.0045, 0, 0.03);
 
     for (let y = 0; y < height; y++) {
@@ -1442,13 +1440,12 @@ function finishLabAndDither(
  *  2. `denoise`  — Chroma-first edge-preserving noise cleanup (256px tiles)
  *  3. `retinex`  — Retinexformer MIT-Adobe FiveK neural retouch (residual transfer)
  *  4. `masks`    — SegFormer ADE20K sky/person + YCbCr skin masks
- *  5. `detail`   — Optional Real-ESRGAN General v3 tiled detail restoration
- *  6. `finish`   — Skin-safe gamut finish, sky depth, dithering & quality-96 JPEG
+ *  5. `detail`   — Autonomous Real-ESRGAN General v3 detail/2x gating
+ *  6. `finish`   — OkLab/AgX highlight roll-off, clamped sharpening, grain/dither & 4:4:4 JPEG
  *
  * @param {Buffer} imageBytes Raw uploaded image bytes (JPG, PNG, GIF, or WebP).
  * @param {string} [requestId="unknown"] Correlation ID used for fallback warnings.
  * @param {((stage: string, status: string, percent?: number | null) => void) | null} [progressCallback=null]
- * @param {{ strength?: number, detailBoost?: boolean }} [options={}]
  */
 export async function enhanceImage(
   imageBytes,
@@ -1582,20 +1579,28 @@ export async function enhanceImage(
       finalFloat = restored;
       outWidth = targetW;
       outHeight = targetH;
+    } else {
+      // Never upscale low-res inputs with plain Lanczos if Real-ESRGAN is unavailable/corrupted
+      modelHealthCache.set(DETAIL_MODEL_PATH, false);
+      scene.autoOutputScale = "1x";
+      scene.autoDetailBoost = false;
+      scene.upscaleDecision = "Native optical resolution preserved (ESRGAN unavailable)";
     }
   }
 
-  if (outWidth !== targetW || outHeight !== targetH) {
+  const effectiveTargetW = detailBoostApplied ? targetW : width;
+  const effectiveTargetH = detailBoostApplied ? targetH : height;
+  if (outWidth !== effectiveTargetW || outHeight !== effectiveTargetH) {
     const resized = await sharp(rgbFloatToBytes(finalFloat, pixelCount), {
       raw: { width, height, channels: 3 },
     })
-      .resize(targetW, targetH, { fit: "fill", kernel: "lanczos3" })
+      .resize(effectiveTargetW, effectiveTargetH, { fit: "fill", kernel: "lanczos3" })
       .raw()
       .toBuffer();
-    finalFloat = new Float32Array(targetW * targetH * 3);
+    finalFloat = new Float32Array(effectiveTargetW * effectiveTargetH * 3);
     for (let i = 0; i < finalFloat.length; i++) finalFloat[i] = resized[i] / 255;
-    outWidth = targetW;
-    outHeight = targetH;
+    outWidth = effectiveTargetW;
+    outHeight = effectiveTargetH;
   }
 
   if (outWidth !== width || outHeight !== height) {
@@ -1696,7 +1701,11 @@ export async function enhanceImage(
     scene.profileLabel,
     scene.ambientWarmthPreserved ? "Ambient WB kept" : "Neutral WB",
     "Local Laplacian + AgX OkLab",
-    outputScale !== "1x" ? "Auto 2x restored" : detailBoostApplied ? "Detail restored" : "Native optical",
+    scene.autoOutputScale !== "1x" && detailBoostApplied
+      ? "Auto 2x restored"
+      : detailBoostApplied
+        ? "Detail restored"
+        : "Native optical",
   ];
 
   return {
@@ -1705,7 +1714,7 @@ export async function enhanceImage(
     height: outHeight,
     origWidth: width,
     origHeight: height,
-    outputScale,
+    outputScale: scene.autoOutputScale,
     meanAbsChange,
     changedPixelsPercent,
     strength,

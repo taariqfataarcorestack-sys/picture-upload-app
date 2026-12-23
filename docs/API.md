@@ -1,14 +1,32 @@
-# API Reference
+# HTTP API Reference
 
-Picture Studio exposes a minimal HTTP API served by `server.js` alongside the static UI (`/` and `/frontend.js`).
+Picture Studio exposes a minimal JSON + binary HTTP API served by `backend/server.js` alongside the **Picture Studio** and **Optics Lab** frontend routes.
 
-## Endpoints
+Base URL (default): `http://localhost:3000`
+
+---
+
+## Static & SPA routes
+
+| Method | Path | Serves |
+| --- | --- | --- |
+| `GET` | `/` | `frontend/index.html` (Picture Studio) |
+| `GET` | `/frontend.js` | `frontend/frontend.js` (`text/javascript`) |
+| `GET` | `/assets/*` | Static files inside `frontend/assets/` (e.g., `/assets/optics-lab/backlit-portrait.jpg`) |
+| `GET` | `/optics-lab/*` (assets) | Static CSS/JS modules inside `frontend/optics-lab/` (`index: false`) |
+| `GET` | `/optics-lab`, `/optics-lab/`, `/optics-lab/pipeline`, `/optics-lab/routing`, `/optics-lab/lab`, `/optics-lab/blueprint` | `frontend/optics-lab/index.html` (SPA shell) |
+
+> `backend/`, `models/`, `docs/`, `frontend/README.md`, and root metadata files are **not** served over HTTP.
+
+---
+
+## API endpoints
 
 ### `GET /api/health`
 
-Returns service readiness and whether the bundled SegFormer ONNX model is present on disk.
+Checks server readiness and whether each local ONNX model file is present under `models/`.
 
-**Response `200 OK`**
+**Response `200 OK`** (`application/json`)
 
 ```json
 {
@@ -24,89 +42,133 @@ Returns service readiness and whether the bundled SegFormer ONNX model is presen
 }
 ```
 
-`models` is `"bundled"` when the local neural weights are available, or `"heuristic-fallback"` otherwise.
+| Field | Type | Description |
+| --- | --- | --- |
+| `status` | `string` | Always `"ok"` when the HTTP server is up. |
+| `processing` | `string` | Always `"on-device"` (no external APIs). |
+| `models` | `"bundled" \| "heuristic-fallback"` | `"bundled"` when `segformer_ade20k_quantized.onnx` is present on disk. |
+| `stack.*` | `boolean` | Per-model on-disk availability flags for all 4 ONNX models. |
 
 ---
 
 ### `POST /api/enhance`
 
-Enhances a single uploaded photo in memory and returns a quality-96 (`4:4:4`) JPEG.
+Runs the **autonomous 6-stage computational photography pipeline** in memory on a single uploaded image and returns a `4:4:4`, quality-96 MozJPEG.
+
+There are **no manual strength, preset, or scale form fields**—all decisions are derived dynamically from the uploaded photo.
 
 **Request**
 
-- Content-Type: `multipart/form-data`
-- Fields:
-  - `file` (required): image file (`image/jpeg`, `image/png`, `image/gif`, or `image/webp`). Max size **50 MB**, max resolution **24,000,000 pixels**.
-  - `strength` (optional): numeric intensity clamped to `[0.4, 1.8]` (defaults to `1.0`). UI presets send:
-    - Subtle: `0.65`
-    - Balanced: `1.0`
-    - Vivid: `1.4`
-  - `outputScale` (optional): `"1x"` (default), `"2x"`, or `"4k"`. `"2x"` and `"4k"` run tiled **Real-ESRGAN General v3** neural super-resolution (up to `3840px` longest side, capped at `24 MP`).
-  - `detailBoost` (optional): `"true"` or `"1"` to enable tiled **Real-ESRGAN General v3** detail restoration at `1x` (kept for backwards compatibility; defaults to `false`).
-- Optional header:
-  - `X-Request-ID`: 32-character hexadecimal string used to correlate progress polling. If omitted or invalid, the server generates one.
+- `Content-Type`: `multipart/form-data`
+- Form field:
+  - `file` *(required)*: single image file (`image/jpeg`, `image/png`, `image/gif`, or `image/webp`).
+    - Max upload size: **50 MB** (`52,428,800` bytes).
+    - Max decoded resolution: **24,000,000 pixels** (24 MP).
+    - Animated GIFs use the first frame; EXIF orientation is auto-applied.
+- Optional request header:
+  - `X-Request-ID`: 32-character hexadecimal string (`/^[a-fA-F0-9]{32}$/`) used to correlate live polling on `/api/progress/:requestId`. If omitted or invalid, the server generates one automatically.
 
 **Response `200 OK`**
 
-- Content-Type: `image/jpeg`
-- Cache-Control: `no-store`
-- Body: raw JPEG bytes
-- Headers:
+- `Content-Type`: `image/jpeg`
+- `Cache-Control`: `no-store`
+- Body: raw JPEG bytes (`4:4:4` chroma subsampling, quality `96`, `optimizeCoding: true`)
+- Metadata headers (all pure ASCII):
 
 | Header | Example | Description |
 | --- | --- | --- |
-| `X-Image-Width` | `1200` | Output width in pixels. |
-| `X-Image-Height` | `800` | Output height in pixels. |
-| `X-Original-Width` | `600` | Original decoded input width in pixels. |
-| `X-Original-Height` | `400` | Original decoded input height in pixels. |
-| `X-Output-Scale` | `2x` | Applied output scale (`1x`, `2x`, or `4k`). |
-| `X-Max-Image-Pixels` | `24000000` | Configured pixel safety limit. |
-| `X-Processing-Location` | `on-device` | Indicates local in-memory processing. |
-| `X-Request-ID` | `9f8c...` | 32-hex correlation ID for `/api/progress/:requestId`. |
-| `X-Mean-Absolute-Pixel-Change` | `18.894` | Mean per-channel absolute difference (`0–255`). |
-| `X-Changed-Pixels-Percent` | `96.10` | Percentage of pixels changed by > 2 in any RGB channel. |
-| `X-Enhancement-Strength` | `1.00` | Clamped strength actually applied. |
-| `X-Detail-Boost-Applied` | `false` | `"true"` when tiled Real-ESRGAN restoration/upscaling ran successfully. |
+| `X-Image-Width` | `2400` | Output image width in pixels. |
+| `X-Image-Height` | `1792` | Output image height in pixels. |
+| `X-Original-Width` | `1200` | Decoded input width in pixels. |
+| `X-Original-Height` | `896` | Decoded input height in pixels. |
+| `X-Output-Scale` | `2x` | Applied scale (`"1x"` or `"2x"`). |
+| `X-Max-Image-Pixels` | `24000000` | Configured memory safety pixel ceiling. |
+| `X-Processing-Location` | `on-device` | Confirms local in-memory execution. |
+| `X-Request-ID` | `3d149abd...` | 32-hex correlation ID matching `/api/progress/:requestId`. |
+| `X-Mean-Absolute-Pixel-Change` | `13.785` | Mean per-channel absolute difference (`0–255`) vs. original. |
+| `X-Changed-Pixels-Percent` | `98.63` | Percentage of pixels changed by `> 2` in any RGB channel. |
+| `X-Enhancement-Strength` | `0.96` | Automatically selected pipeline strength factor. |
+| `X-Detail-Boost-Applied` | `true` \| `false` | `"true"` when 1x Real-ESRGAN detail recovery ran successfully. |
+| `X-Scene-Profile` | `backlit_portrait` | Machine-readable profile (`balanced_scene`, `low_light_night`, `low_light_neon`, `high_contrast_hdr`, `vivid_subject`, `high_key_daylight`, `backlit_portrait`, `architecture_foliage`). |
+| `X-Profile-Label` | `Backlit Portrait` | Human-readable scene profile label. |
+| `X-Upscale-Decision` | `Auto 2x Real-ESRGAN restoration (low-res input)` | Plain-language explanation of the automatic resolution/detail decision. |
+| `X-Auto-Summary` | `Backlit Portrait \| Neutral WB \| Local Laplacian + AgX OkLab \| Auto 2x restored` | Pipe-delimited one-line autonomous pipeline summary shown in the UI results bar. |
 
 **Error responses**
 
-All errors return JSON `{ "detail": "..." }`.
+All errors return JSON `{ "detail": "<human-readable message>" }`.
 
-| Status | Cause |
-| --- | --- |
-| `400` | Missing upload or invalid multipart request. |
-| `413` | File exceeds 50 MB or decoded image exceeds 24 MP. |
-| `415` | Non-image MIME type or unsupported/unreadable format. |
-| `422` | Image decoder returned an unexpected pixel layout. |
-| `500` | Unexpected processing failure. |
+| Status | Cause | Example `detail` |
+| --- | --- | --- |
+| `400` | Missing `file` field or malformed multipart payload. | `"Choose a supported image file."` |
+| `413` | File exceeds 50 MB (Multer) or decoded pixels exceed 24 MP (Sharp). | `"The image is too large. Choose a file under 50 MB."` |
+| `415` | Non-image MIME type or unsupported/unreadable format. | `"Choose a supported image file."` |
+| `422` | Image decoder returned an unexpected raw layout/channel count. | Error message from `ImageProcessingError`. |
+| `500` | Unexpected processing failure (details logged server-side with `[requestId]`). | `"The local service could not process this image."` |
 
 ---
 
 ### `GET /api/progress/:requestId`
 
-Returns live per-stage progress for a request initiated with `POST /api/enhance`.
+Returns the live per-stage progress snapshot for an upload started with `POST /api/enhance`.
 
 - `requestId` must match `/^[a-fA-F0-9]{32}$/`.
-- Response has `Cache-Control: no-store`.
-- Records are retained in memory for up to 30 minutes (capped at 32 records, evicting oldest first).
+- Response sets `Cache-Control: no-store`.
+- Records are kept in RAM for up to **30 minutes** (hard cap of **32** records; oldest evicted first).
 
-**Response `200 OK`**
+**Response `200 OK`** (`application/json`)
 
 ```json
 {
-  "request_id": "0123456789abcdef0123456789abcdef",
+  "request_id": "3d149abd1e214351f324128d33a2bc46",
   "state": "processing",
   "steps": [
-    { "id": "exposure", "label": "Zero-DCE++ low-light & WB", "status": "done", "progress": 100 },
-    { "id": "denoise", "label": "Chroma-first denoise", "status": "done", "progress": 100 },
-    { "id": "retinex", "label": "Retinexformer FiveK retouch", "status": "running", "progress": 0 },
-    { "id": "masks", "label": "SegFormer scene & skin masks", "status": "pending", "progress": 0 },
-    { "id": "detail", "label": "Real-ESRGAN restore / upscale", "status": "pending", "progress": 0 },
-    { "id": "finish", "label": "Gamut-safe finish & export", "status": "pending", "progress": 0 }
+    { "id": "exposure", "label": "Scene diagnosis, ambient WB & Zero-DCE++", "status": "done", "progress": 100 },
+    { "id": "denoise", "label": "Chroma-first denoise & grain floor", "status": "done", "progress": 100 },
+    { "id": "retinex", "label": "Retinexformer & Local Laplacian LTM", "status": "running", "progress": 0 },
+    { "id": "masks", "label": "SegFormer edge-guided masks", "status": "pending", "progress": 0 },
+    { "id": "detail", "label": "Auto Real-ESRGAN detail gating", "status": "pending", "progress": 0 },
+    { "id": "finish", "label": "OkLab/AgX roll-off & 4:4:4 export", "status": "pending", "progress": 0 }
   ]
 }
 ```
 
-`state` is one of `queued`, `processing`, `completed`, or `failed`. Step `status` is one of `pending`, `running`, `done`, or `error`.
+- `state`: `"queued" | "processing" | "completed" | "failed"`
+- `steps[].status`: `"pending" | "running" | "done" | "error"`
+- `steps[].progress`: number clamped to `[0, 100]` (rounded to 1 decimal place).
 
-**Error responses**: `400` for a malformed ID, `404` when the record is unknown or expired.
+**Error responses**
+
+| Status | Cause |
+| --- | --- |
+| `400` | `requestId` does not match 32 hex chars. |
+| `404` | Record unknown, never started, or evicted/expired. |
+
+---
+
+## `curl` recipes
+
+Check health:
+
+```bash
+curl -s http://127.0.0.1:3000/api/health
+```
+
+Enhance a bundled sample image and inspect all response headers:
+
+```bash
+curl -sS -D - -o enhanced.jpg \
+  -F "file=@frontend/assets/optics-lab/backlit-portrait.jpg;type=image/jpeg" \
+  http://127.0.0.1:3000/api/enhance
+```
+
+Start with an explicit `X-Request-ID` and poll progress from another terminal:
+
+```bash
+REQ_ID="0123456789abcdef0123456789abcdef"
+curl -sS -o enhanced.jpg -H "X-Request-ID: $REQ_ID" \
+  -F "file=@frontend/assets/optics-lab/rain-street.jpg;type=image/jpeg" \
+  http://127.0.0.1:3000/api/enhance &
+sleep 1
+curl -s http://127.0.0.1:3000/api/progress/$REQ_ID
+```

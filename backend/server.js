@@ -119,20 +119,25 @@ const upload = multer({
 const app = express();
 app.disable("x-powered-by");
 
+const FRONTEND_DIR = path.join(__dirname, "..", "frontend");
+const OPTICS_LAB_DIR = path.join(FRONTEND_DIR, "optics-lab");
+const ASSETS_DIR = path.join(FRONTEND_DIR, "assets");
+
 app.get("/", (_req, res) => {
-  res.sendFile(path.join(__dirname, "index.html"));
+  res.sendFile(path.join(FRONTEND_DIR, "index.html"));
 });
 
 app.get("/frontend.js", (_req, res) => {
-  res.type("text/javascript").sendFile(path.join(__dirname, "frontend.js"));
+  res.type("text/javascript").sendFile(path.join(FRONTEND_DIR, "frontend.js"));
 });
 
-app.use(express.static(path.join(__dirname, "public")));
+app.use("/assets", express.static(ASSETS_DIR));
+app.use("/optics-lab", express.static(OPTICS_LAB_DIR, { index: false }));
 
 app.get(
   ["/optics-lab", "/optics-lab/", "/optics-lab/pipeline", "/optics-lab/routing", "/optics-lab/lab", "/optics-lab/blueprint"],
   (_req, res) => {
-    res.sendFile(path.join(__dirname, "public", "optics-lab", "index.html"));
+    res.sendFile(path.join(OPTICS_LAB_DIR, "index.html"));
   },
 );
 
