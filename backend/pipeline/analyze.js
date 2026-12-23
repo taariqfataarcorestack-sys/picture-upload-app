@@ -158,17 +158,16 @@ export function analyzeScene(rgb, width, height) {
     profileLabel = "Bright Daylight";
   }
 
-  // Dynamic enhancement strength calibrated conservatively per scene so well-exposed photos
-  // never over-process into chalky highlights, and night scenes keep moody cinematic depth.
-  let autoStrength = 0.72;
-  if (sceneProfile === "low_light_night" || sceneProfile === "low_light_neon") autoStrength = 0.88;
-  else if (sceneProfile === "high_contrast_hdr") autoStrength = 0.82;
-  else if (sceneProfile === "vivid_subject") autoStrength = 0.56;
-  else if (sceneProfile === "high_key_daylight") autoStrength = 0.52;
+  // Dynamic enhancement strength calibrated per scene for crisp medium-format depth
+  // without chalky highlights or waxy smoothing.
+  let autoStrength = 0.78;
+  if (sceneProfile === "low_light_night" || sceneProfile === "low_light_neon") autoStrength = 0.90;
+  else if (sceneProfile === "high_contrast_hdr") autoStrength = 0.84;
+  else if (sceneProfile === "vivid_subject") autoStrength = 0.64;
+  else if (sceneProfile === "high_key_daylight") autoStrength = 0.58;
 
   // Automatic Real-ESRGAN resolution & detail restoration policy:
-  // Only upscale genuinely small images (<= 900px, below ESR_MAX_WORKING_SIDE so we NEVER
-  // downsample real optical pixels before SR) or genuinely soft/blurry inputs (avgGrad < 8.5).
+  // Only upscale genuinely small images (<= 900px) when the model is verified healthy.
   const canUseEsrgan = getModelAvailability().realEsrgan && fs.existsSync(DETAIL_MODEL_PATH);
   let autoOutputScale = "1x";
   let autoDetailBoost = false;

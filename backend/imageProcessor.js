@@ -8,7 +8,7 @@ import {
   ImageTooLargeError,
 } from "./pipeline/config.js";
 import { rgbFloatToBytes, yieldEventLoop } from "./pipeline/color.js";
-import { getModelAvailability, hasSceneModel, markModelUnavailable } from "./pipeline/models.js";
+import { getModelAvailability, hasSceneModel, markModelUnavailable, warmupModels } from "./pipeline/models.js";
 import { analyzeScene } from "./pipeline/analyze.js";
 import { runLowLightStage, denoiseChromaFirst, runRetinexformerStage } from "./pipeline/exposure.js";
 import { applyLocalLaplacianToneMap } from "./pipeline/toneMap.js";
@@ -23,6 +23,7 @@ export {
   ImageTooLargeError,
   getModelAvailability,
   hasSceneModel,
+  warmupModels,
 };
 
 function upscaleMaskNearest(mask, width, height, outWidth, outHeight) {

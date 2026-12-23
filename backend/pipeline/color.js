@@ -17,13 +17,32 @@ export function clamp(v, lo, hi) {
   return v < lo ? lo : v > hi ? hi : v;
 }
 
+const SRGB_TO_LIN_SIZE = 4096;
+const SRGB_TO_LIN_MAX = SRGB_TO_LIN_SIZE - 1;
+const SRGB_TO_LIN_LUT = new Float32Array(SRGB_TO_LIN_SIZE);
+for (let i = 0; i < SRGB_TO_LIN_SIZE; i++) {
+  const c = i / SRGB_TO_LIN_MAX;
+  SRGB_TO_LIN_LUT[i] = c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+}
+
+const LIN_TO_SRGB_SIZE = 8192;
+const LIN_TO_SRGB_MAX = LIN_TO_SRGB_SIZE - 1;
+const LIN_TO_SRGB_LUT = new Float32Array(LIN_TO_SRGB_SIZE);
+for (let i = 0; i < LIN_TO_SRGB_SIZE; i++) {
+  const c = i / LIN_TO_SRGB_MAX;
+  LIN_TO_SRGB_LUT[i] = c <= 0.0031308 ? c * 12.92 : 1.055 * Math.pow(c, 1 / 2.4) - 0.055;
+}
+
 export function srgbToLinearScalar(c) {
-  return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+  if (c <= 0) return 0;
+  if (c >= 1) return 1;
+  return SRGB_TO_LIN_LUT[(c * SRGB_TO_LIN_MAX + 0.5) | 0];
 }
 
 export function linearToSrgbScalar(c) {
-  const v = c > 0 ? c : 0;
-  return v <= 0.0031308 ? v * 12.92 : 1.055 * Math.pow(v, 1 / 2.4) - 0.055;
+  if (c <= 0) return 0;
+  if (c >= 1) return 1;
+  return LIN_TO_SRGB_LUT[(c * LIN_TO_SRGB_MAX + 0.5) | 0];
 }
 
 export function fLab(t) {

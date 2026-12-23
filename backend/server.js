@@ -1,8 +1,11 @@
 import crypto from "node:crypto";
+import fs from "node:fs";
 import path from "node:path";
+import zlib from "node:zlib";
 import { fileURLToPath } from "node:url";
 import express from "express";
 import multer from "multer";
+import sharp from "sharp";
 import {
   ImageProcessingError,
   ImageTooLargeError,
@@ -11,7 +14,9 @@ import {
   enhanceImage,
   getModelAvailability,
   hasSceneModel,
+  warmupModels,
 } from "./imageProcessor.js";
+import { LAB_SCENES, LAB_SCENE_BY_ID } from "./labScenes.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -22,6 +27,8 @@ const MAX_UPLOAD_BYTES = 50 * 1024 * 1024;
 const PROGRESS_RETENTION_MS = 1800 * 1000;
 const MAX_PROGRESS_RECORDS = 32;
 const REQUEST_ID_RE = /^[a-fA-F0-9]{32}$/;
+const LAB_PREVIEW_MAX_SIDE = 640;
+const LAB_THUMB_WIDTH = 160;
 
 const PROCESSING_STEPS = [
   { id: "exposure", label: "Scene diagnosis, ambient WB & Zero-DCE++" },
@@ -101,11 +108,181 @@ function readProgress(requestId) {
 }
 
 // Serialize image jobs in a single-slot queue to bound peak memory usage.
+// Interactive user requests take priority over background startup warmup.
 let processingChain = Promise.resolve();
-function runInProcessingSlot(fn) {
-  const next = processingChain.then(fn, fn);
+let activeUserJobs = 0;
+
+function runInProcessingSlot(fn, { isBackground = false } = {}) {
+  if (!isBackground) activeUserJobs++;
+  const next = processingChain.then(
+    async () => {
+      try {
+        return await fn();
+      } finally {
+        if (!isBackground) activeUserJobs = Math.max(0, activeUserJobs - 1);
+      }
+    },
+    async () => {
+      try {
+        return await fn();
+      } finally {
+        if (!isBackground) activeUserJobs = Math.max(0, activeUserJobs - 1);
+      }
+    },
+  );
   processingChain = next.catch(() => {});
   return next;
+}
+
+/* -------------------------------------------------------------------------- */
+/* In-memory startup precompute & asset cache for Live Lab                    */
+/* -------------------------------------------------------------------------- */
+const labThumbCache = new Map(); // sceneId -> Buffer
+const labOrigPreviewCache = new Map(); // sceneId -> Buffer (<= 640px crisp JPEG)
+const labEnhancedCache = new Map(); // sceneId -> { fullBuf, previewBuf, headers, meta, elapsedMs }
+const labInFlight = new Map(); // sceneId -> Promise
+let warmupRunning = false;
+let warmupDone = false;
+
+function buildEnhanceHeaders(result, requestId, cacheState = "MISS") {
+  return {
+    "Content-Type": "image/jpeg",
+    "X-Cache": cacheState,
+    "X-Image-Width": String(result.width),
+    "X-Image-Height": String(result.height),
+    "X-Original-Width": String(result.origWidth),
+    "X-Original-Height": String(result.origHeight),
+    "X-Output-Scale": result.outputScale,
+    "X-Max-Image-Pixels": String(MAX_IMAGE_PIXELS),
+    "X-Processing-Location": "on-device",
+    "X-Request-ID": requestId,
+    "X-Mean-Absolute-Pixel-Change": result.meanAbsChange.toFixed(3),
+    "X-Changed-Pixels-Percent": result.changedPixelsPercent.toFixed(2),
+    "X-Enhancement-Strength": result.strength.toFixed(2),
+    "X-Detail-Boost-Applied": result.detailBoostApplied ? "true" : "false",
+    "X-Scene-Profile": result.sceneProfile,
+    "X-Profile-Label": result.profileLabel,
+    "X-Upscale-Decision": result.upscaleDecision,
+    "X-Auto-Summary": result.autoSummary,
+  };
+}
+
+async function ensureLabThumb(scene) {
+  if (labThumbCache.has(scene.id)) return labThumbCache.get(scene.id);
+  const buf = await sharp(scene.filePath)
+    .rotate()
+    .resize(LAB_THUMB_WIDTH, LAB_THUMB_WIDTH, { fit: "cover" })
+    .jpeg({ quality: 82, mozjpeg: true })
+    .toBuffer();
+  labThumbCache.set(scene.id, buf);
+  return buf;
+}
+
+async function ensureLabOrigPreview(scene) {
+  if (labOrigPreviewCache.has(scene.id)) return labOrigPreviewCache.get(scene.id);
+  const buf = await sharp(scene.filePath)
+    .rotate()
+    .resize(LAB_PREVIEW_MAX_SIDE, LAB_PREVIEW_MAX_SIDE, { fit: "inside", withoutEnlargement: true })
+    .jpeg({ quality: 92, chromaSubsampling: "4:4:4" })
+    .toBuffer();
+  labOrigPreviewCache.set(scene.id, buf);
+  return buf;
+}
+
+async function ensureLabEnhanced(scene, { force = false, isBackground = false } = {}) {
+  if (!force && labEnhancedCache.has(scene.id)) {
+    return { entry: labEnhancedCache.get(scene.id), hit: true };
+  }
+  if (!force && labInFlight.has(scene.id)) {
+    const entry = await labInFlight.get(scene.id);
+    return { entry, hit: true };
+  }
+
+  const task = runInProcessingSlot(
+    async () => {
+      if (!force && labEnhancedCache.has(scene.id)) return labEnhancedCache.get(scene.id);
+      const t0 = Date.now();
+      const requestId = crypto.createHash("md5").update(`lab-${scene.id}-${force ? t0 : "warm"}`).digest("hex");
+      const srcBuf = await ensureLabOrigPreview(scene);
+      const result = await enhanceImage(srcBuf, requestId);
+      const elapsedMs = Date.now() - t0;
+      const previewBuf =
+        Math.max(result.width, result.height) > LAB_PREVIEW_MAX_SIDE
+          ? await sharp(result.data)
+              .resize(LAB_PREVIEW_MAX_SIDE, LAB_PREVIEW_MAX_SIDE, { fit: "inside", withoutEnlargement: true })
+              .jpeg({ quality: 94, chromaSubsampling: "4:4:4" })
+              .toBuffer()
+          : result.data;
+      const headers = buildEnhanceHeaders(result, requestId, "HIT");
+      const entry = {
+        fullBuf: result.data,
+        previewBuf,
+        headers,
+        elapsedMs,
+        meta: {
+          summary: result.autoSummary,
+          profileLabel: result.profileLabel,
+          upscaleDecision: result.upscaleDecision,
+          outputWidth: String(result.width),
+          outputHeight: String(result.height),
+          meanShift: result.meanAbsChange.toFixed(3),
+          changedPct: result.changedPixelsPercent.toFixed(2),
+          elapsedMs,
+        },
+      };
+      labEnhancedCache.set(scene.id, entry);
+      return entry;
+    },
+    { isBackground },
+  );
+
+  labInFlight.set(scene.id, task);
+  try {
+    const entry = await task;
+    return { entry, hit: false };
+  } finally {
+    labInFlight.delete(scene.id);
+  }
+}
+
+async function startBackgroundWarmup() {
+  if (warmupRunning || warmupDone) return;
+  warmupRunning = true;
+  const startAll = Date.now();
+  try {
+    await warmupModels();
+
+    // Generate all lightweight thumbnails & 640px display previews first (~200ms total)
+    await Promise.all(
+      LAB_SCENES.map(async (scene) => {
+        if (!fs.existsSync(scene.filePath)) return;
+        try {
+          await Promise.all([ensureLabThumb(scene), ensureLabOrigPreview(scene)]);
+        } catch (err) {
+          console.warn(`[warmup] thumb/preview failed for ${scene.id}:`, err?.message || err);
+        }
+      }),
+    );
+
+    // Pre-process all 7 Live Lab scenes sequentially in the background
+    for (const scene of LAB_SCENES) {
+      if (!fs.existsSync(scene.filePath) || labEnhancedCache.has(scene.id)) continue;
+      // Give priority to any interactive user photo enhancement in progress
+      while (activeUserJobs > 0) {
+        await new Promise((r) => setTimeout(r, 250));
+      }
+      try {
+        const { entry } = await ensureLabEnhanced(scene, { isBackground: true });
+        console.log(`[warmup] cached ${scene.id} in ${entry.elapsedMs}ms (${entry.meta.profileLabel})`);
+      } catch (err) {
+        console.warn(`[warmup] enhance failed for ${scene.id}:`, err?.message || err);
+      }
+    }
+    warmupDone = true;
+    console.log(`[warmup] all ${labEnhancedCache.size}/${LAB_SCENES.length} Live Lab scenes ready in ${Date.now() - startAll}ms`);
+  } finally {
+    warmupRunning = false;
+  }
 }
 
 const upload = multer({
@@ -119,26 +296,57 @@ const upload = multer({
 const app = express();
 app.disable("x-powered-by");
 
+// Lightweight gzip compression for HTML/CSS/JS/JSON (zero extra deps)
+app.use((req, res, next) => {
+  const accept = req.headers["accept-encoding"] || "";
+  if (!accept.includes("gzip") || req.method === "HEAD") return next();
+  const origSend = res.send.bind(res);
+  res.send = (body) => {
+    const contentType = String(res.getHeader("Content-Type") || "");
+    const isCompressible =
+      /(text\/|application\/javascript|application\/json|image\/svg\+xml)/i.test(contentType);
+    const buf = Buffer.isBuffer(body)
+      ? body
+      : typeof body === "string"
+        ? Buffer.from(body)
+        : null;
+    if (isCompressible && buf && buf.length > 1024 && !res.getHeader("Content-Encoding")) {
+      const zipped = zlib.gzipSync(buf, { level: 6 });
+      res.setHeader("Content-Encoding", "gzip");
+      res.setHeader("Vary", "Accept-Encoding");
+      res.setHeader("Content-Length", String(zipped.length));
+      return origSend(zipped);
+    }
+    return origSend(body);
+  };
+  next();
+});
+
 const FRONTEND_DIR = path.join(__dirname, "..", "frontend");
 const OPTICS_LAB_DIR = path.join(FRONTEND_DIR, "optics-lab");
 const ASSETS_DIR = path.join(FRONTEND_DIR, "assets");
+const AISTUDIO_ASSETS_DIR = path.join(__dirname, "..", "public", "assets", "aistudio");
+const staticOpts = { maxAge: "1h", etag: true };
 
 app.get("/", (_req, res) => {
+  res.set("Cache-Control", "no-cache");
   res.sendFile(path.join(FRONTEND_DIR, "index.html"));
 });
 
 app.get("/frontend.js", (_req, res) => {
-  res.type("text/javascript").sendFile(path.join(FRONTEND_DIR, "frontend.js"));
+  res.type("text/javascript").set("Cache-Control", "public, max-age=3600").sendFile(path.join(FRONTEND_DIR, "frontend.js"));
 });
 
-app.use("/assets", express.static(ASSETS_DIR));
-app.use("/styles", express.static(path.join(FRONTEND_DIR, "styles")));
-app.use("/js", express.static(path.join(FRONTEND_DIR, "js")));
-app.use("/optics-lab", express.static(OPTICS_LAB_DIR, { index: false }));
+app.use("/assets/aistudio", express.static(AISTUDIO_ASSETS_DIR, { maxAge: "1d", etag: true }));
+app.use("/assets", express.static(ASSETS_DIR, staticOpts));
+app.use("/styles", express.static(path.join(FRONTEND_DIR, "styles"), staticOpts));
+app.use("/js", express.static(path.join(FRONTEND_DIR, "js"), staticOpts));
+app.use("/optics-lab", express.static(OPTICS_LAB_DIR, { ...staticOpts, index: false }));
 
 app.get(
   ["/optics-lab", "/optics-lab/", "/optics-lab/pipeline", "/optics-lab/routing", "/optics-lab/lab", "/optics-lab/blueprint"],
   (_req, res) => {
+    res.set("Cache-Control", "no-cache");
     res.sendFile(path.join(OPTICS_LAB_DIR, "index.html"));
   },
 );
@@ -149,7 +357,79 @@ app.get("/api/health", (_req, res) => {
     processing: "on-device",
     models: hasSceneModel() ? "bundled" : "heuristic-fallback",
     stack: getModelAvailability(),
+    warmup: {
+      running: warmupRunning,
+      done: warmupDone,
+      readyCount: labEnhancedCache.size,
+      totalCount: LAB_SCENES.length,
+    },
   });
+});
+
+app.get("/api/lab/cache", (_req, res) => {
+  const scenes = {};
+  for (const s of LAB_SCENES) {
+    const cached = labEnhancedCache.get(s.id);
+    scenes[s.id] = cached
+      ? { status: "ready", meta: cached.meta }
+      : { status: labInFlight.has(s.id) ? "processing" : "pending" };
+  }
+  res.set("Cache-Control", "no-store").json({
+    warmupRunning,
+    warmupDone,
+    readyCount: labEnhancedCache.size,
+    totalCount: LAB_SCENES.length,
+    scenes,
+  });
+});
+
+app.get("/api/lab/thumb/:sceneId", async (req, res) => {
+  const scene = LAB_SCENE_BY_ID.get(req.params.sceneId);
+  if (!scene || !fs.existsSync(scene.filePath)) {
+    return res.status(404).json({ detail: "Scene not found." });
+  }
+  try {
+    const buf = await ensureLabThumb(scene);
+    res.set({ "Content-Type": "image/jpeg", "Cache-Control": "public, max-age=86400" }).send(buf);
+  } catch (err) {
+    console.error(`[thumb:${scene.id}]`, err);
+    res.status(500).json({ detail: "Could not build thumbnail." });
+  }
+});
+
+app.get("/api/lab/orig/:sceneId", async (req, res) => {
+  const scene = LAB_SCENE_BY_ID.get(req.params.sceneId);
+  if (!scene || !fs.existsSync(scene.filePath)) {
+    return res.status(404).json({ detail: "Scene not found." });
+  }
+  try {
+    const buf = await ensureLabOrigPreview(scene);
+    res.set({ "Content-Type": "image/jpeg", "Cache-Control": "public, max-age=86400" }).send(buf);
+  } catch (err) {
+    console.error(`[orig:${scene.id}]`, err);
+    res.status(500).json({ detail: "Could not build scene preview." });
+  }
+});
+
+app.get("/api/lab/scene/:sceneId", async (req, res) => {
+  const scene = LAB_SCENE_BY_ID.get(req.params.sceneId);
+  if (!scene || !fs.existsSync(scene.filePath)) {
+    return res.status(404).json({ detail: "Scene not found." });
+  }
+  const force = req.query.force === "1";
+  const wantPreview = req.query.preview === "1";
+  try {
+    const { entry, hit } = await ensureLabEnhanced(scene, { force, isBackground: false });
+    res.set({
+      ...entry.headers,
+      "X-Cache": hit ? "HIT" : "MISS",
+      "Cache-Control": force ? "no-store" : "public, max-age=3600",
+    });
+    return res.send(wantPreview ? entry.previewBuf : entry.fullBuf);
+  } catch (error) {
+    console.error(`[lab:${scene.id}] Failed to process scene:`, error);
+    return res.status(500).json({ detail: "Could not process sample scene." });
+  }
 });
 
 app.get("/api/progress/:requestId", (req, res) => {
@@ -196,37 +476,24 @@ app.post("/api/enhance", (req, res) => {
     }
 
     try {
-      const result = await runInProcessingSlot(async () => {
-        updateProgress(requestId, { state: "processing" });
-        return enhanceImage(
-          file.buffer,
-          requestId,
-          (stage, status, percent = null) => {
-            updateProgress(requestId, { stage, status, percent });
-          },
-        );
-      });
+      const result = await runInProcessingSlot(
+        async () => {
+          updateProgress(requestId, { state: "processing" });
+          return enhanceImage(
+            file.buffer,
+            requestId,
+            (stage, status, percent = null) => {
+              updateProgress(requestId, { stage, status, percent });
+            },
+          );
+        },
+        { isBackground: false },
+      );
 
       updateProgress(requestId, { state: "completed" });
       res.set({
-        "Content-Type": "image/jpeg",
+        ...buildEnhanceHeaders(result, requestId, "MISS"),
         "Cache-Control": "no-store",
-        "X-Image-Width": String(result.width),
-        "X-Image-Height": String(result.height),
-        "X-Original-Width": String(result.origWidth),
-        "X-Original-Height": String(result.origHeight),
-        "X-Output-Scale": result.outputScale,
-        "X-Max-Image-Pixels": String(MAX_IMAGE_PIXELS),
-        "X-Processing-Location": "on-device",
-        "X-Request-ID": requestId,
-        "X-Mean-Absolute-Pixel-Change": result.meanAbsChange.toFixed(3),
-        "X-Changed-Pixels-Percent": result.changedPixelsPercent.toFixed(2),
-        "X-Enhancement-Strength": result.strength.toFixed(2),
-        "X-Detail-Boost-Applied": result.detailBoostApplied ? "true" : "false",
-        "X-Scene-Profile": result.sceneProfile,
-        "X-Profile-Label": result.profileLabel,
-        "X-Upscale-Decision": result.upscaleDecision,
-        "X-Auto-Summary": result.autoSummary,
       });
       return res.send(result.data);
     } catch (error) {
@@ -251,4 +518,10 @@ app.post("/api/enhance", (req, res) => {
 
 app.listen(PORT, HOST, () => {
   console.log(`Picture Studio listening on http://${HOST}:${PORT}`);
+  // Kick off non-blocking background warmup & precompute for all Live Lab scenes
+  setImmediate(() => {
+    startBackgroundWarmup().catch((err) => {
+      console.error("[warmup] unexpected error:", err);
+    });
+  });
 });

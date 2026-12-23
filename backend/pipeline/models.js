@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import path from "node:path";
 import * as ort from "onnxruntime-node";
 import sharp from "sharp";
 import {
@@ -10,9 +11,15 @@ import {
 import { clamp01, smoothstep } from "./color.js";
 
 const sessionPromises = new Map();
+const modelHealthCache = new Map();
+
 export function loadSession(modelPath) {
+  if (modelHealthCache.get(modelPath) === false) {
+    return Promise.reject(new Error(`Model unavailable: ${path.basename(modelPath)}`));
+  }
   if (sessionPromises.has(modelPath)) return sessionPromises.get(modelPath);
   if (!fs.existsSync(modelPath)) {
+    modelHealthCache.set(modelPath, false);
     return Promise.reject(new Error(`Missing model file: ${path.basename(modelPath)}`));
   }
   const promise = ort.InferenceSession.create(modelPath, {
@@ -28,7 +35,31 @@ export function loadSession(modelPath) {
   return promise;
 }
 
-const modelHealthCache = new Map();
+/** Preloads healthy bundled ONNX sessions during server startup without blocking requests. */
+export async function warmupModels() {
+  const candidates = [
+    ["Zero-DCE++", ZERO_DCE_MODEL_PATH],
+    ["Retinexformer", RETINEX_MODEL_PATH],
+    ["SegFormer", SCENE_MODEL_PATH],
+    ["Real-ESRGAN", DETAIL_MODEL_PATH],
+  ];
+  const results = {};
+  for (const [label, modelPath] of candidates) {
+    if (!fs.existsSync(modelPath)) {
+      results[label] = false;
+      continue;
+    }
+    try {
+      await loadSession(modelPath);
+      results[label] = true;
+    } catch (error) {
+      modelHealthCache.set(modelPath, false);
+      results[label] = false;
+      console.warn(`[warmup] ${label} unavailable (${error?.message || error}); using optical fallback.`);
+    }
+  }
+  return results;
+}
 
 /** Returns availability flags for all local ONNX models. */
 export function getModelAvailability() {

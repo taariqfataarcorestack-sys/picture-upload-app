@@ -4,10 +4,9 @@ import { renderModeRoutingView } from "./views/routingView.js";
 import { renderLiveLabView } from "./views/labView.js";
 import { renderBlueprintView } from "./views/blueprintView.js";
 import "./views/exportModal.js";
-import { abortEngineRequests } from "./views/labEngine.js";
+import { abortEngineRequests, prefetchAllLabScenes } from "./views/labEngine.js";
 
 function renderCurrentView() {
-  if (state.view !== "lab") abortEngineRequests();
   syncNavTabs();
   if (state.view === "routing") renderModeRoutingView();
   else if (state.view === "lab") renderLiveLabView();
@@ -18,7 +17,6 @@ function renderCurrentView() {
 window.addEventListener("pagehide", abortEngineRequests);
 
 setRenderer(renderCurrentView);
-
 
 document.querySelectorAll("[data-route]").forEach((el) => {
   el.addEventListener("click", (e) => {
@@ -35,4 +33,5 @@ window.addEventListener("popstate", () => {
 
 syncNavTabs();
 renderCurrentView();
-
+// Warm browser memory with all server-cached Live Lab scenes during idle time
+prefetchAllLabScenes();

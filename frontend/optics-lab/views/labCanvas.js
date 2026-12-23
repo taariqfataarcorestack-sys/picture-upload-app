@@ -13,6 +13,23 @@ import {
 let pendingLabRaf = null;
 let loadToken = 0;
 
+// Persistent per-scene decoded & Flagship Pro buffer caches (0ms scene switching)
+const sceneBufferCache = new Map(); // src -> { width, height, srcBuf, stockBuf, stockMetrics }
+const offscreenPool = {
+  orig: null,
+  stock: null,
+  right: null,
+  decode: null,
+};
+
+function getPooledCanvas(slot, w, h) {
+  if (!offscreenPool[slot]) offscreenPool[slot] = document.createElement("canvas");
+  const c = offscreenPool[slot];
+  if (c.width !== w) c.width = w;
+  if (c.height !== h) c.height = h;
+  return c;
+}
+
 export function getActiveScene() {
   if (state.sceneId === "__upload__" && state.uploadedScene) {
     return state.uploadedScene;
@@ -24,7 +41,7 @@ export function buildHistogramSvg(stockMetrics, rightMetrics) {
   const label = getRightLabel();
   if (!stockMetrics || !rightMetrics) {
     const msg = state.labRightSource === "engine"
-      ? "Running Picture Studio engine to compute histogram…"
+      ? "Loading pre-warmed Picture Studio cache…"
       : "Histogram calculates once the sample image decodes.";
     return `<div style="padding:28px;text-align:center;color:var(--ink-muted);font-size:0.84rem;">${esc(msg)}</div>`;
   }
@@ -62,20 +79,18 @@ export function buildHistogramSvg(stockMetrics, rightMetrics) {
   </svg>`;
 }
 
-function bufToCanvas(buf, w, h) {
-  const off = document.createElement("canvas");
-  off.width = w;
-  off.height = h;
+function bufToPooledCanvas(slot, buf, w, h) {
+  const off = getPooledCanvas(slot, w, h);
   off.getContext("2d").putImageData(new ImageData(buf, w, h), 0, 0);
   return off;
 }
 
-function drawCanvasFrame(canvas, buf, w, h) {
+function drawCanvasFrame(canvas, slot, buf, w, h) {
   if (!canvas || !buf) return;
-  canvas.width = w;
-  canvas.height = h;
+  if (canvas.width !== w) canvas.width = w;
+  if (canvas.height !== h) canvas.height = h;
   const ctx = canvas.getContext("2d");
-  const off = bufToCanvas(buf, w, h);
+  const off = bufToPooledCanvas(slot, buf, w, h);
   ctx.clearRect(0, 0, w, h);
   if (state.zoom200) {
     const sw = Math.round(w / 2);
@@ -95,20 +110,20 @@ export function drawSplitComposite() {
 
   if (state.labLayout === "3up") {
     const origBuf = state.zebraOverlay ? applyZebra(state.labSrcBuf, w, h) : state.labSrcBuf;
-    drawCanvasFrame(document.getElementById("lab-canvas-orig"), origBuf, w, h);
-    drawCanvasFrame(document.getElementById("lab-canvas-stock"), state.labStockBuf, w, h);
-    drawCanvasFrame(document.getElementById("lab-canvas-right"), rightBuf || state.labStockBuf, w, h);
+    drawCanvasFrame(document.getElementById("lab-canvas-orig"), "orig", origBuf, w, h);
+    drawCanvasFrame(document.getElementById("lab-canvas-stock"), "stock", state.labStockBuf, w, h);
+    drawCanvasFrame(document.getElementById("lab-canvas-right"), "right", rightBuf || state.labStockBuf, w, h);
     return;
   }
 
   const canvas = document.getElementById("lab-canvas");
   if (!canvas) return;
   const ctx = canvas.getContext("2d");
-  canvas.width = w;
-  canvas.height = h;
+  if (canvas.width !== w) canvas.width = w;
+  if (canvas.height !== h) canvas.height = h;
 
-  const offStock = bufToCanvas(state.labStockBuf, w, h);
-  const offRight = bufToCanvas(rightBuf || state.labStockBuf, w, h);
+  const offStock = bufToPooledCanvas("stock", state.labStockBuf, w, h);
+  const offRight = bufToPooledCanvas("right", rightBuf || state.labStockBuf, w, h);
   const splitX = Math.round((state.splitPct / 100) * w);
 
   ctx.clearRect(0, 0, w, h);
@@ -154,15 +169,16 @@ export function buildEngineBannerHtml(scene) {
   if (state.labRightSource !== "engine") return "";
   const entry = getEngineEntry(scene.src);
   if (state.engineLoadingKey === scene.src) {
-    return `<div class="engine-bar"><span>Running Picture Studio engine (<code>/api/enhance</code>) on <strong>${esc(scene.title)}</strong>…</span></div>`;
+    return `<div class="engine-bar"><span>Processing Picture Studio engine on <strong>${esc(scene.title)}</strong>…</span></div>`;
   }
   if (state.engineError) {
     return `<div class="engine-bar is-error"><span>Picture Studio error: ${esc(state.engineError)}</span><button type="button" class="btn btn-secondary btn-sm" id="lab-engine-retry">Retry</button></div>`;
   }
   if (!entry) return "";
   const m = entry.meta;
+  const cacheTag = m.cacheHit ? "Cached" : "Fresh";
   return `<div class="engine-bar">
-    <span><strong>Picture Studio:</strong> ${esc(m.summary)} · <span class="mono">${esc(m.outputWidth)}×${esc(m.outputHeight)} px · Δ ${esc(m.meanShift)}/255 · ${esc(m.elapsedMs)} ms</span></span>
+    <span><strong>Picture Studio (${cacheTag}):</strong> ${esc(m.summary)} · <span class="mono">${esc(m.outputWidth)}×${esc(m.outputHeight)} px · Δ ${esc(m.meanShift)}/255 · ${esc(m.elapsedMs)} ms</span></span>
     <button type="button" class="btn btn-ghost btn-sm" id="lab-engine-retry">Re-run</button>
   </div>`;
 }
@@ -171,7 +187,7 @@ export function buildLabMetricsRows() {
   const s = state.labStockMetrics;
   const c = getRightMetrics(getActiveScene().src);
   if (!s || !c) {
-    const msg = state.labRightSource === "engine" ? "Running Picture Studio engine…" : "Decoding image…";
+    const msg = state.labRightSource === "engine" ? "Loading Picture Studio result…" : "Decoding image…";
     return `<tr><td colspan="4" style="color:var(--ink-muted);">${esc(msg)}</td></tr>`;
   }
   const rows = [
@@ -203,12 +219,9 @@ export function updateLabOutputsOnly() {
   if (!state.labSrcBuf) return;
   const scene = getActiveScene();
   if (state.labRightSource === "custom") {
-    state.labCustomBuf = processImageBuffer(state.labSrcBuf, state.labWidth, state.labHeight, state.params, { zebraOverlay: state.zebraOverlay });
-    state.labCustomMetrics = computeImageMetrics(
-      processImageBuffer(state.labSrcBuf, state.labWidth, state.labHeight, state.params, { zebraOverlay: false }),
-      state.labWidth,
-      state.labHeight,
-    );
+    const rawCustom = processImageBuffer(state.labSrcBuf, state.labWidth, state.labHeight, state.params, { zebraOverlay: false });
+    state.labCustomBuf = state.zebraOverlay ? applyZebra(rawCustom, state.labWidth, state.labHeight) : rawCustom;
+    state.labCustomMetrics = computeImageMetrics(rawCustom, state.labWidth, state.labHeight);
   }
   drawSplitComposite();
 
@@ -247,15 +260,30 @@ export function scheduleLabRecompute() {
   });
 }
 
+function hydrateFromCachedScene(scene, cached) {
+  state.labCacheKey = scene.src;
+  state.labWidth = cached.width;
+  state.labHeight = cached.height;
+  state.labSrcBuf = cached.srcBuf;
+  state.labStockBuf = state.zebraOverlay
+    ? applyZebra(cached.stockBuf, cached.width, cached.height)
+    : cached.stockBuf;
+  state.labStockMetrics = cached.stockMetrics;
+  state.labLoading = false;
+  updateLabOutputsOnly();
+  if (!getEngineEntry(scene.src)) {
+    ensureEngineProcessed(scene, cached.width, cached.height, { onUpdate: updateLabOutputsOnly });
+  }
+}
+
 export async function ensureSceneLoaded() {
   const scene = getActiveScene();
-  if (state.labCacheKey === scene.src && state.labSrcBuf) {
-    updateLabOutputsOnly();
-    if (state.labRightSource === "engine" && !getEngineEntry(scene.src)) {
-      ensureEngineProcessed(scene, state.labWidth, state.labHeight, { onUpdate: updateLabOutputsOnly });
-    }
+  const cached = sceneBufferCache.get(scene.src);
+  if (cached) {
+    hydrateFromCachedScene(scene, cached);
     return;
   }
+
   const myToken = ++loadToken;
   state.labLoading = true;
   state.labError = null;
@@ -271,24 +299,18 @@ export async function ensureSceneLoaded() {
     const scale = Math.min(1, 640 / Math.max(img.naturalWidth, img.naturalHeight));
     const w = Math.max(32, Math.round(img.naturalWidth * scale));
     const h = Math.max(32, Math.round(img.naturalHeight * scale));
-    const off = document.createElement("canvas");
-    off.width = w;
-    off.height = h;
-    const ctx = off.getContext("2d");
+    const off = getPooledCanvas("decode", w, h);
+    const ctx = off.getContext("2d", { willReadFrequently: true });
+    ctx.clearRect(0, 0, w, h);
     ctx.drawImage(img, 0, 0, w, h);
-    state.labCacheKey = scene.src;
-    state.labWidth = w;
-    state.labHeight = h;
-    state.labSrcBuf = new Uint8ClampedArray(ctx.getImageData(0, 0, w, h).data);
-    state.labStockBuf = processImageBuffer(state.labSrcBuf, w, h, FLAGSHIP_PRO_PARAMS, { zebraOverlay: state.zebraOverlay });
-    state.labStockMetrics = computeImageMetrics(
-      processImageBuffer(state.labSrcBuf, w, h, FLAGSHIP_PRO_PARAMS, { zebraOverlay: false }),
-      w,
-      h,
-    );
-    state.labLoading = false;
-    updateLabOutputsOnly();
-    ensureEngineProcessed(scene, w, h, { onUpdate: updateLabOutputsOnly });
+    const srcBuf = new Uint8ClampedArray(ctx.getImageData(0, 0, w, h).data);
+    // Single pass: compute clean Flagship Pro buffer once and reuse for metrics + zebra overlay
+    const stockBuf = processImageBuffer(srcBuf, w, h, FLAGSHIP_PRO_PARAMS, { zebraOverlay: false });
+    const stockMetrics = computeImageMetrics(stockBuf, w, h);
+    const entry = { width: w, height: h, srcBuf, stockBuf, stockMetrics };
+    // Don't permanently hoard huge numbers of blob URLs
+    if (!scene.src.startsWith("blob:")) sceneBufferCache.set(scene.src, entry);
+    hydrateFromCachedScene(scene, entry);
   } catch (err) {
     if (myToken !== loadToken) return;
     state.labLoading = false;
@@ -296,4 +318,8 @@ export async function ensureSceneLoaded() {
     const box = document.getElementById("lab-stage-wrap");
     if (box) box.innerHTML = `<div style="padding:36px;color:#f8fafc;text-align:center;">${esc(state.labError)}</div>`;
   }
+}
+
+export function getCachedStockBuffer(src) {
+  return sceneBufferCache.get(src)?.stockBuf || null;
 }

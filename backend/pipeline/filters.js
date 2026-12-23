@@ -53,9 +53,49 @@ export function buildTileWeights(tileH, tileW, y, x, height, width, overlap = TI
   return out;
 }
 
-/** Separable 1D Gaussian blur over a single-channel Float32Array plane. */
+function boxBlur1DPass(src, dst, width, height, radius) {
+  const r = Math.max(1, radius | 0);
+  const win = r * 2 + 1;
+  const inv = 1 / win;
+  const tmp = new Float32Array(width * height);
+
+  for (let y = 0; y < height; y++) {
+    const row = y * width;
+    let sum = src[row] * (r + 1);
+    for (let i = 1; i <= r; i++) sum += src[row + (i < width ? i : width - 1)];
+    for (let x = 0; x < width; x++) {
+      tmp[row + x] = sum * inv;
+      const rem = x - r;
+      const add = x + r + 1;
+      sum += src[row + (add < width ? add : width - 1)] - src[row + (rem > 0 ? rem : 0)];
+    }
+  }
+
+  for (let x = 0; x < width; x++) {
+    let sum = tmp[x] * (r + 1);
+    for (let i = 1; i <= r; i++) sum += tmp[(i < height ? i : height - 1) * width + x];
+    for (let y = 0; y < height; y++) {
+      dst[y * width + x] = sum * inv;
+      const rem = y - r;
+      const add = y + r + 1;
+      sum += tmp[(add < height ? add : height - 1) * width + x] - tmp[(rem > 0 ? rem : 0) * width + x];
+    }
+  }
+}
+
+/** Separable 1D Gaussian blur over a single-channel Float32Array plane (O(1) box-approx for large radii). */
 export function gaussianBlur1D(src, width, height, sigma) {
   const radius = Math.max(1, Math.min(18, Math.ceil(sigma * 2.2)));
+  if (radius >= 5 && width * height > 250_000) {
+    // 2-pass sliding-window box blur approximates Gaussian accurately in O(N) independent of radius
+    const boxR = Math.max(1, Math.round(Math.sqrt((6 * sigma * sigma) / 2 + 0.25) - 0.5));
+    const bufA = new Float32Array(width * height);
+    const bufB = new Float32Array(width * height);
+    boxBlur1DPass(src, bufA, width, height, boxR);
+    boxBlur1DPass(bufA, bufB, width, height, boxR);
+    return bufB;
+  }
+
   const size = radius * 2 + 1;
   const kernel = new Float32Array(size);
   let kSum = 0;

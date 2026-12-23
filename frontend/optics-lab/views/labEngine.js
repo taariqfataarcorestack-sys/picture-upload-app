@@ -1,15 +1,20 @@
 import { computeImageMetrics } from "../utils/imagePipeline.js";
+import { SAMPLE_SCENES } from "../data/pipelineData.js";
 import { state } from "../state.js";
 
 const engineInFlight = new Map();
-let activeController = null;
+let activeUploadController = null;
+let decodeCanvas = null;
+let prefetchStarted = false;
 
 export function abortEngineRequests() {
-  if (activeController) {
-    activeController.abort();
-    activeController = null;
+  if (activeUploadController) {
+    activeUploadController.abort();
+    activeUploadController = null;
   }
-  state.engineLoadingKey = null;
+  if (state.engineLoadingKey && state.engineLoadingKey.startsWith("blob:")) {
+    state.engineLoadingKey = null;
+  }
 }
 
 export function applyZebra(buf, width, height) {
@@ -63,32 +68,51 @@ export function getRightMetrics(sceneSrc) {
 }
 
 async function decodeBlobToSize(blob, width, height) {
-  const url = URL.createObjectURL(blob);
+  const bitmap =
+    typeof createImageBitmap === "function"
+      ? await createImageBitmap(blob)
+      : await (async () => {
+          const url = URL.createObjectURL(blob);
+          try {
+            const img = new Image();
+            await new Promise((resolve, reject) => {
+              img.onload = resolve;
+              img.onerror = () => reject(new Error("Could not decode enhanced image."));
+              img.src = url;
+            });
+            return img;
+          } finally {
+            URL.revokeObjectURL(url);
+          }
+        })();
+
   try {
-    const img = new Image();
-    await new Promise((resolve, reject) => {
-      img.onload = resolve;
-      img.onerror = () => reject(new Error("Could not decode enhanced image."));
-      img.src = url;
-    });
-    const off = document.createElement("canvas");
-    off.width = width;
-    off.height = height;
-    const ctx = off.getContext("2d");
-    ctx.drawImage(img, 0, 0, width, height);
+    if (!decodeCanvas) decodeCanvas = document.createElement("canvas");
+    if (decodeCanvas.width !== width) decodeCanvas.width = width;
+    if (decodeCanvas.height !== height) decodeCanvas.height = height;
+    const ctx = decodeCanvas.getContext("2d", { willReadFrequently: true });
+    ctx.clearRect(0, 0, width, height);
+    ctx.drawImage(bitmap, 0, 0, width, height);
     return new Uint8ClampedArray(ctx.getImageData(0, 0, width, height).data);
   } finally {
-    URL.revokeObjectURL(url);
+    if (typeof bitmap.close === "function") bitmap.close();
   }
 }
 
-export async function ensureEngineProcessed(scene, width, height, { force = false, onUpdate = () => {} } = {}) {
-  if (!scene?.src || !width || !height) return null;
+export async function ensureEngineProcessed(
+  scene,
+  width,
+  height,
+  { force = false, background = false, onUpdate = () => {} } = {},
+) {
+  if (!scene?.src) return null;
   const key = scene.src;
+  const isSampleScene = scene.id && scene.id !== "__upload__";
+
   if (!force) {
     const cached = state.engineCache.get(key);
-    if (cached && cached.width === width && cached.height === height) {
-      state.engineError = null;
+    if (cached && (!width || (cached.width === width && cached.height === height))) {
+      if (!background) state.engineError = null;
       return cached;
     }
     if (engineInFlight.has(key)) {
@@ -96,26 +120,36 @@ export async function ensureEngineProcessed(scene, width, height, { force = fals
     }
   }
 
-  if (activeController) {
-    activeController.abort();
+  let controller = null;
+  if (!isSampleScene && !background) {
+    if (activeUploadController) activeUploadController.abort();
+    controller = new AbortController();
+    activeUploadController = controller;
   }
-  const controller = new AbortController();
-  activeController = controller;
-  state.engineLoadingKey = key;
-  state.engineError = null;
-  onUpdate();
+
+  if (!background) {
+    state.engineLoadingKey = key;
+    state.engineError = null;
+    onUpdate();
+  }
 
   const task = (async () => {
     const t0 = performance.now();
-    const imgRes = await fetch(scene.src, { signal: controller.signal });
-    if (!imgRes.ok) throw new Error("Failed to read sample image.");
-    const srcBlob = await imgRes.blob();
-    const ext = srcBlob.type.includes("png") ? "png" : srcBlob.type.includes("webp") ? "webp" : "jpg";
+    let enhanceRes;
 
-    const form = new FormData();
-    form.append("file", srcBlob, `optics-scene.${ext}`);
+    if (isSampleScene) {
+      const url = `/api/lab/scene/${encodeURIComponent(scene.id)}?preview=1${force ? "&force=1" : ""}`;
+      enhanceRes = await fetch(url, { cache: force ? "no-store" : "default" });
+    } else {
+      const imgRes = await fetch(scene.src, { signal: controller?.signal });
+      if (!imgRes.ok) throw new Error("Failed to read sample image.");
+      const srcBlob = await imgRes.blob();
+      const ext = srcBlob.type.includes("png") ? "png" : srcBlob.type.includes("webp") ? "webp" : "jpg";
+      const form = new FormData();
+      form.append("file", srcBlob, `optics-scene.${ext}`);
+      enhanceRes = await fetch("/api/enhance", { method: "POST", body: form, signal: controller?.signal });
+    }
 
-    const enhanceRes = await fetch("/api/enhance", { method: "POST", body: form, signal: controller.signal });
     if (!enhanceRes.ok) {
       let detail = `Enhancer returned HTTP ${enhanceRes.status}`;
       try {
@@ -128,24 +162,36 @@ export async function ensureEngineProcessed(scene, width, height, { force = fals
     }
 
     const enhancedBlob = await enhanceRes.blob();
-    const rawBuf = await decodeBlobToSize(enhancedBlob, width, height);
-    const metrics = computeImageMetrics(rawBuf, width, height);
+    let targetW = width;
+    let targetH = height;
+    if (!targetW || !targetH) {
+      const headerW = Number(enhanceRes.headers.get("X-Image-Width")) || 0;
+      const headerH = Number(enhanceRes.headers.get("X-Image-Height")) || 0;
+      const scale = headerW && headerH ? Math.min(1, 640 / Math.max(headerW, headerH)) : 1;
+      targetW = headerW ? Math.max(32, Math.round(headerW * scale)) : 640;
+      targetH = headerH ? Math.max(32, Math.round(headerH * scale)) : 480;
+    }
+
+    const rawBuf = await decodeBlobToSize(enhancedBlob, targetW, targetH);
+    const metrics = computeImageMetrics(rawBuf, targetW, targetH);
     const elapsedMs = Math.round(performance.now() - t0);
+    const cacheStatus = enhanceRes.headers.get("X-Cache") || "MISS";
 
     const entry = {
-      width,
-      height,
+      width: targetW,
+      height: targetH,
       rawBuf,
       metrics,
       meta: {
-        summary: enhanceRes.headers.get("X-Auto-Summary") || "Enhanced via /api/enhance",
+        summary: enhanceRes.headers.get("X-Auto-Summary") || "Enhanced via Picture Studio",
         profileLabel: enhanceRes.headers.get("X-Profile-Label") || "",
         upscaleDecision: enhanceRes.headers.get("X-Upscale-Decision") || "",
-        outputWidth: enhanceRes.headers.get("X-Image-Width") || "",
-        outputHeight: enhanceRes.headers.get("X-Image-Height") || "",
+        outputWidth: enhanceRes.headers.get("X-Image-Width") || String(targetW),
+        outputHeight: enhanceRes.headers.get("X-Image-Height") || String(targetH),
         meanShift: enhanceRes.headers.get("X-Mean-Absolute-Pixel-Change") || "",
         changedPct: enhanceRes.headers.get("X-Changed-Pixels-Percent") || "",
         elapsedMs,
+        cacheHit: cacheStatus === "HIT",
       },
     };
     state.engineCache.set(key, entry);
@@ -155,21 +201,60 @@ export async function ensureEngineProcessed(scene, width, height, { force = fals
   engineInFlight.set(key, task);
   try {
     const entry = await task;
-    if (activeController === controller) activeController = null;
+    if (controller && activeUploadController === controller) activeUploadController = null;
     if (state.engineLoadingKey === key) state.engineLoadingKey = null;
     onUpdate();
     return entry;
   } catch (err) {
-    if (activeController === controller) activeController = null;
+    if (controller && activeUploadController === controller) activeUploadController = null;
     if (state.engineLoadingKey === key) state.engineLoadingKey = null;
     if (err?.name === "AbortError") {
       onUpdate();
       return null;
     }
-    state.engineError = err.message || "Picture Studio processing failed.";
+    if (!background) state.engineError = err.message || "Picture Studio processing failed.";
     onUpdate();
     return null;
   } finally {
     engineInFlight.delete(key);
+  }
+}
+
+/**
+ * Quietly pulls already-warmed server cache entries into browser memory in the background
+ * so switching scenes inside Live Lab is instantaneous.
+ */
+export function prefetchAllLabScenes() {
+  if (prefetchStarted) return;
+  prefetchStarted = true;
+
+  const run = async () => {
+    try {
+      const res = await fetch("/api/lab/cache", { cache: "no-store" });
+      if (!res.ok) return;
+      const status = await res.json();
+      for (const scene of SAMPLE_SCENES) {
+        if (state.engineCache.has(scene.src)) continue;
+        // Prefetch ready scenes first; server cache returns in <5ms
+        if (status.scenes?.[scene.id]?.status === "ready") {
+          await ensureEngineProcessed(scene, 0, 0, { background: true });
+        }
+      }
+      // If server warmup is still running, check once more shortly
+      if (status.warmupRunning && !status.warmupDone) {
+        prefetchStarted = false;
+        setTimeout(() => {
+          prefetchAllLabScenes();
+        }, 4500);
+      }
+    } catch {
+      prefetchStarted = false;
+    }
+  };
+
+  if (typeof requestIdleCallback === "function") {
+    requestIdleCallback(() => run(), { timeout: 1500 });
+  } else {
+    setTimeout(run, 300);
   }
 }

@@ -61,11 +61,11 @@ export function applyLocalLaplacianToneMap(
   const shoulderK = 1.08 + highlightRolloff * 0.72;
 
   // Dual-scale local contrast gains (clamped strictly against white/black edge halos)
-  const macroClarity = clamp((isFlatHazy ? 0.22 : 0.17) * Math.min(1.05, strength), 0.08, 0.26);
-  const microClarity = clamp((isFlatHazy ? 0.22 : 0.18) * Math.min(1.05, strength), 0.08, 0.25);
+  const macroClarity = clamp((isFlatHazy ? 0.28 : 0.22) * Math.min(1.08, strength), 0.12, 0.30);
+  const microClarity = clamp((isFlatHazy ? 0.26 : 0.22) * Math.min(1.08, strength), 0.12, 0.29);
 
-  // Gentle S-contrast pivot around middle gray (0.18 linear) for Leica/Hasselblad dimensional pop
-  const contrastPower = isFlatHazy ? 1.10 : isNight ? 1.05 : scene.dynamicRange > 185 ? 0.98 : 1.04;
+  // Calibrated S-contrast pivot around middle gray (0.18 linear) for medium-format depth
+  const contrastPower = isFlatHazy ? 1.13 : isNight ? 1.07 : scene.dynamicRange > 185 ? 1.01 : 1.06;
   const midPivot = 0.18;
 
   for (let i = 0; i < pixelCount; i++) {
@@ -76,70 +76,70 @@ export function applyLocalLaplacianToneMap(
     const bMacro = Math.max(macroBase[i], 0.0015);
     const bMicro = Math.max(microBase[i], 0.0015);
 
-    // Gentle shadow lift in linear space (preserves velvety fabric, doorway, and brick texture)
-    const shadowMask = Math.pow(1 - clamp01(bMacro / 0.58), 1.9);
-    let mapped = bMacro * Math.pow(2, shadowLiftEV * 0.52 * shadowMask);
+    // Gentle shadow lift in linear space (preserves velvety fabric, doorway, tuxedo, and brick texture)
+    const shadowMask = Math.pow(1 - clamp01(bMacro / 0.56), 1.85);
+    let mapped = bMacro * Math.pow(2, shadowLiftEV * 0.58 * shadowMask);
 
     // Semantic backlit portrait relighting: lift subject, pull back bright sky/background
     if (isBacklit && personMask) {
       const p = clamp01(personMask[i]);
-      const subjectLiftEV = 0.36 * p * (1 - smoothstep(0.45, 0.85, bMacro));
+      const subjectLiftEV = 0.44 * p * (1 - smoothstep(0.46, 0.86, bMacro));
       mapped *= Math.pow(2, subjectLiftEV);
       if (skyMask) {
         const s = clamp01(skyMask[i]);
-        const skyPullEV = -0.22 * s * smoothstep(0.28, 0.85, bMacro);
+        const skyPullEV = -0.28 * s * smoothstep(0.26, 0.84, bMacro);
         mapped *= Math.pow(2, skyPullEV);
       }
-    } else if (skyMask && scene.clippedPct > 0.008) {
+    } else if (skyMask && scene.clippedPct > 0.005) {
       const s = clamp01(skyMask[i]);
-      const skyPullEV = -0.14 * s * smoothstep(0.40, 0.90, bMacro);
+      const skyPullEV = -0.18 * s * smoothstep(0.36, 0.88, bMacro);
       mapped *= Math.pow(2, skyPullEV);
     }
 
     // Subtle filmic black floor expansion (removes hazy veil cleanly)
     if (blackFloor > 0.001) {
-      mapped = Math.max(0, (mapped - blackFloor * 0.35) / (1 - blackFloor * 0.35));
+      mapped = Math.max(0, (mapped - blackFloor * 0.38) / (1 - blackFloor * 0.38));
     }
 
     // Gentle linear contrast around 18% middle gray (gives Leica/Hasselblad presence)
     const pivotScale = Math.pow(Math.max(mapped, 1e-6) / midPivot, contrastPower) * midPivot;
-    mapped = mapped * 0.65 + pivotScale * 0.35;
+    mapped = mapped * 0.58 + pivotScale * 0.42;
 
-    // Preserve 100% of native edge contrast via multiplicative ratios (no erased leaf/neon edges!)
+    // Preserve 100% of native edge contrast via multiplicative ratios (no erased leaf/fur/neon edges)
     const personAmt = personMask ? clamp01(personMask[i]) : 0;
-    const microWeight = 1 - personAmt * 0.35;
+    const microWeight = 1 - personAmt * 0.32;
     const macroBaseRatio = bMicro / bMacro;
     const microBaseRatio = origL / bMicro;
     const macroBoost = clamp(
-      Math.pow(clamp(macroBaseRatio, 0.35, 2.8), macroClarity * (1 - personAmt * 0.25)),
-      0.86,
-      1.16,
+      Math.pow(clamp(macroBaseRatio, 0.35, 2.8), macroClarity * (1 - personAmt * 0.22)),
+      0.84,
+      1.19,
     );
     const microBoost = clamp(
       Math.pow(clamp(microBaseRatio, 0.35, 2.8), microClarity * microWeight),
-      0.84,
-      1.18,
+      0.82,
+      1.21,
     );
 
     let newL = mapped * macroBaseRatio * macroBoost * microBaseRatio * microBoost;
 
     // TRUE C1-continuous filmic highlight shoulder applied AFTER detail restoration:
-    // slope <= 1.0 everywhere, ZERO clipped highlights, ZERO erased sharp edges!
+    // slope <= 1.0 everywhere, zero clipped highlights, zero erased sharp edges!
     if (newL > knee) {
       const excess = newL - knee;
       newL = knee + (span * Math.tanh((excess * shoulderK) / span)) / shoulderK;
     }
     newL = clamp01(newL);
 
-    const ratio = clamp(newL / origL, 0.62, 1.85);
-    // Preserve hue & prevent single-channel warm highlights (limestone, sunset, neon) from clipping
-    const gain = 1 + (ratio - 1) * 0.92;
+    const ratio = clamp(newL / origL, 0.60, 1.92);
+    // Preserve hue & prevent single-channel warm highlights (limestone, peppers, lace, neon) from clipping
+    const gain = 1 + (ratio - 1) * 0.94;
     let outR = linR[i] * gain;
     let outG = linG[i] * gain;
     let outB = linB[i] * gain;
     const peak = Math.max(outR, outG, outB);
-    if (peak > 0.86) {
-      const targetPeak = 0.86 + 0.115 * Math.tanh((peak - 0.86) / 0.14);
+    if (peak > 0.84) {
+      const targetPeak = 0.84 + 0.132 * Math.tanh((peak - 0.84) / 0.16);
       const s = targetPeak / peak;
       outR *= s;
       outG *= s;

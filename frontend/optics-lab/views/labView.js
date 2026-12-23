@@ -1,7 +1,7 @@
 import { SAMPLE_SCENES } from "../data/pipelineData.js";
 import { PIPELINE_PRESETS, processImageBuffer, FLAGSHIP_PRO_PARAMS } from "../utils/imagePipeline.js";
 import { appRoot, state, SLIDER_SPECS, esc } from "../state.js";
-import { getRightLabel, getRightMetrics, ensureEngineProcessed } from "./labEngine.js";
+import { getRightLabel, getRightMetrics, ensureEngineProcessed, applyZebra } from "./labEngine.js";
 import {
   getActiveScene,
   buildHistogramSvg,
@@ -11,6 +11,7 @@ import {
   scheduleLabRecompute,
   buildLabMetricsRows,
   ensureSceneLoaded,
+  getCachedStockBuffer,
 } from "./labCanvas.js";
 
 function switchToCustomMode() {
@@ -62,7 +63,7 @@ export function renderLiveLabView() {
 
   const sceneBtns = SAMPLE_SCENES.map(
     (s) => `<button type="button" class="scene-btn" data-scene-id="${esc(s.id)}" aria-pressed="${state.sceneId === s.id}">
-      <img class="scene-thumb" src="${esc(s.src)}" alt="${esc(s.title)}" referrerpolicy="no-referrer">
+      <img class="scene-thumb" src="${esc(s.thumb || s.src)}" alt="${esc(s.title)}" loading="eager" decoding="async" referrerpolicy="no-referrer">
       <span>
         <div class="scene-title">${esc(s.title)}</div>
         <div class="scene-sub">${esc(s.subtitle)}</div>
@@ -225,7 +226,10 @@ export function renderLiveLabView() {
   document.getElementById("lab-zebra-btn").addEventListener("click", () => {
     state.zebraOverlay = !state.zebraOverlay;
     if (state.labSrcBuf) {
-      state.labStockBuf = processImageBuffer(state.labSrcBuf, state.labWidth, state.labHeight, FLAGSHIP_PRO_PARAMS, { zebraOverlay: state.zebraOverlay });
+      const baseStock =
+        getCachedStockBuffer(activeScene.src) ||
+        processImageBuffer(state.labSrcBuf, state.labWidth, state.labHeight, FLAGSHIP_PRO_PARAMS, { zebraOverlay: false });
+      state.labStockBuf = state.zebraOverlay ? applyZebra(baseStock, state.labWidth, state.labHeight) : baseStock;
     }
     const btn = document.getElementById("lab-zebra-btn");
     btn.setAttribute("aria-pressed", String(state.zebraOverlay));
