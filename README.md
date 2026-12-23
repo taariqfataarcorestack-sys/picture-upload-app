@@ -6,9 +6,9 @@ Picture Studio is a Node.js and Express web app for uploading, enhancing, compar
 
 - **Darkroom editing workspace** with drag-and-drop upload, live scanning progress across all six stages, and reduced-motion support.
 - **Interactive comparison & final showcase**: switch between Before/After split slider and side-by-side views, inspect a standalone final enhanced photo, or flip Original/Enhanced in the full-screen lightbox.
-- **Instant preset & Detail+ re-processing**: toggle between **Subtle** (`0.65`), **Balanced** (`1.0`), and **Vivid** (`1.4`), and switch **Fast** vs **Detail+** (optional Real-ESRGAN General v3 tiled restoration) directly in the Results header.
+- **Instant preset & 2× / 4K upscale re-processing**: toggle between **Subtle** (`0.65`), **Balanced** (`1.0`), and **Vivid** (`1.4`), and switch **Original** (`1×`), **2× Crisp**, or **4K Ultra** (Real-ESRGAN General v3 tiled neural super-resolution, up to `3840px` longest side) directly in the Results header.
 - **High-quality downloads**: server returns a `4:4:4` quality-96 JPEG; the browser also offers a client-side PNG export converted from the enhanced output.
-- **Four local Hugging Face ONNX models**: `Zero-DCE++` (low-light curves), `Retinexformer FiveK` (pro photographer tone/color retouching), `SegFormer ADE20K` (sky & person masking), and optional `Real-ESRGAN General v3` (detail restoration).
+- **Four local Hugging Face ONNX models**: `Zero-DCE++` (low-light curves), `Retinexformer FiveK` (exposure-anchored tone/color retouching), `SegFormer ADE20K` (sky & person masking), and `Real-ESRGAN General v3` (detail restoration & `2×`/`4K` upscaling).
 
 ## Build & run
 

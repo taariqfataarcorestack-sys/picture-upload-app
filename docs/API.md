@@ -41,7 +41,8 @@ Enhances a single uploaded photo in memory and returns a quality-96 (`4:4:4`) JP
     - Subtle: `0.65`
     - Balanced: `1.0`
     - Vivid: `1.4`
-  - `detailBoost` (optional): `"true"` or `"1"` to enable tiled **Real-ESRGAN General v3** detail restoration (defaults to `false`).
+  - `outputScale` (optional): `"1x"` (default), `"2x"`, or `"4k"`. `"2x"` and `"4k"` run tiled **Real-ESRGAN General v3** neural super-resolution (up to `3840px` longest side, capped at `24 MP`).
+  - `detailBoost` (optional): `"true"` or `"1"` to enable tiled **Real-ESRGAN General v3** detail restoration at `1x` (kept for backwards compatibility; defaults to `false`).
 - Optional header:
   - `X-Request-ID`: 32-character hexadecimal string used to correlate progress polling. If omitted or invalid, the server generates one.
 
@@ -54,15 +55,18 @@ Enhances a single uploaded photo in memory and returns a quality-96 (`4:4:4`) JP
 
 | Header | Example | Description |
 | --- | --- | --- |
-| `X-Image-Width` | `1200` | Decoded output width in pixels. |
-| `X-Image-Height` | `800` | Decoded output height in pixels. |
+| `X-Image-Width` | `1200` | Output width in pixels. |
+| `X-Image-Height` | `800` | Output height in pixels. |
+| `X-Original-Width` | `600` | Original decoded input width in pixels. |
+| `X-Original-Height` | `400` | Original decoded input height in pixels. |
+| `X-Output-Scale` | `2x` | Applied output scale (`1x`, `2x`, or `4k`). |
 | `X-Max-Image-Pixels` | `24000000` | Configured pixel safety limit. |
 | `X-Processing-Location` | `on-device` | Indicates local in-memory processing. |
 | `X-Request-ID` | `9f8c...` | 32-hex correlation ID for `/api/progress/:requestId`. |
 | `X-Mean-Absolute-Pixel-Change` | `18.894` | Mean per-channel absolute difference (`0–255`). |
 | `X-Changed-Pixels-Percent` | `96.10` | Percentage of pixels changed by > 2 in any RGB channel. |
 | `X-Enhancement-Strength` | `1.00` | Clamped strength actually applied. |
-| `X-Detail-Boost-Applied` | `false` | `"true"` when tiled Real-ESRGAN detail boost ran successfully. |
+| `X-Detail-Boost-Applied` | `false` | `"true"` when tiled Real-ESRGAN restoration/upscaling ran successfully. |
 
 **Error responses**
 
@@ -97,7 +101,7 @@ Returns live per-stage progress for a request initiated with `POST /api/enhance`
     { "id": "denoise", "label": "Chroma-first denoise", "status": "done", "progress": 100 },
     { "id": "retinex", "label": "Retinexformer FiveK retouch", "status": "running", "progress": 0 },
     { "id": "masks", "label": "SegFormer scene & skin masks", "status": "pending", "progress": 0 },
-    { "id": "detail", "label": "Real-ESRGAN detail boost", "status": "pending", "progress": 0 },
+    { "id": "detail", "label": "Real-ESRGAN restore / upscale", "status": "pending", "progress": 0 },
     { "id": "finish", "label": "Gamut-safe finish & export", "status": "pending", "progress": 0 }
   ]
 }

@@ -1243,7 +1243,7 @@
         <h1>Bring flat photos into <em>focus.</em></h1>
         <p class="hero-lead">
           Drop in any photo for local Zero-DCE++ low-light recovery, Retinexformer FiveK color retouching,
-          SegFormer sky and subject masking, and optional Real-ESRGAN detail restoration — 100% free and private.
+          SegFormer sky and subject masking, and Real-ESRGAN 2× / 4K upscaling — 100% free and private.
         </p>
         <div class="hero-actions">
           <button class="btn btn-primary btn-lg" id="choose-button" type="button">
@@ -1325,10 +1325,11 @@
         </div>
 
         <div class="control-group">
-          <span class="control-label">Neural detail boost (Real-ESRGAN)</span>
-          <div class="segmented-control" role="group" aria-label="Neural detail boost">
-            <button class="segment-btn" type="button" data-detail-boost="false" aria-pressed="true">Off · Fast</button>
-            <button class="segment-btn" type="button" data-detail-boost="true" aria-pressed="false">On · Crisp</button>
+          <span class="control-label">Output resolution &amp; neural upscale</span>
+          <div class="segmented-control" role="group" aria-label="Output resolution">
+            <button class="segment-btn" type="button" data-output-scale="1x" aria-pressed="true">Original</button>
+            <button class="segment-btn" type="button" data-output-scale="2x" aria-pressed="false">2× Crisp</button>
+            <button class="segment-btn" type="button" data-output-scale="4k" aria-pressed="false">4K Ultra</button>
           </div>
         </div>
 
@@ -1391,8 +1392,8 @@
               <svg class="step-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 4 4L19 6"></path></svg>
             </span>
             <span class="step-copy">
-              <span class="step-label">Real-ESRGAN detail boost</span>
-              <span class="step-detail">Optional 4× supersampled restoration</span>
+              <span class="step-label">Real-ESRGAN restore / upscale</span>
+              <span class="step-detail">Tiled 2× / 4K neural super-resolution</span>
             </span>
             <span class="step-meta"><span class="step-status">Waiting</span><span class="step-progress"></span></span>
           </li>
@@ -1424,9 +1425,10 @@
             <button class="segment-btn" type="button" data-strength="1.0" aria-pressed="true">Balanced</button>
             <button class="segment-btn" type="button" data-strength="1.4" aria-pressed="false">Vivid</button>
           </div>
-          <div class="segmented-control segmented-control-compact" role="group" aria-label="Result detail boost">
-            <button class="segment-btn" type="button" data-detail-boost="false" aria-pressed="true">Fast</button>
-            <button class="segment-btn" type="button" data-detail-boost="true" aria-pressed="false">Detail+</button>
+          <div class="segmented-control segmented-control-compact" role="group" aria-label="Result output resolution">
+            <button class="segment-btn" type="button" data-output-scale="1x" aria-pressed="true">1×</button>
+            <button class="segment-btn" type="button" data-output-scale="2x" aria-pressed="false">2×</button>
+            <button class="segment-btn" type="button" data-output-scale="4k" aria-pressed="false">4K</button>
           </div>
           <div class="segmented-control segmented-control-compact" role="group" aria-label="Comparison view">
             <button class="segment-btn" id="view-split-btn" type="button" aria-pressed="true">Slider</button>
@@ -1529,8 +1531,8 @@
         </div>
         <div class="overview-item">
           <span class="overview-index">05</span>
-          <h3 class="overview-title">Real-ESRGAN Detail+</h3>
-          <p class="overview-desc">Optional compact 4× supersampled restoration cleans compression and restores crisp edges.</p>
+          <h3 class="overview-title">Real-ESRGAN 2× / 4K</h3>
+          <p class="overview-desc">Optional tiled 4× super-resolution exports razor-sharp 2× or up to 3840px 4K images locally.</p>
         </div>
         <div class="overview-item">
           <span class="overview-index">06</span>

@@ -32,7 +32,7 @@ const splitRange = document.querySelector("#split-range");
 const viewSplitBtn = document.querySelector("#view-split-btn");
 const viewSideBtn = document.querySelector("#view-side-btn");
 const strengthButtons = [...document.querySelectorAll("[data-strength]")];
-const detailBoostButtons = [...document.querySelectorAll("[data-detail-boost]")];
+const outputScaleButtons = [...document.querySelectorAll("[data-output-scale]")];
 const beforeImage = document.querySelector("#before-image");
 const afterImage = document.querySelector("#after-image");
 const finalEnhancedImage = document.querySelector("#final-enhanced-image");
@@ -57,7 +57,7 @@ let currentFile = null;
 let selectionVersion = 0;
 let isProcessing = false;
 let selectedStrength = "1.0";
-let detailBoost = false;
+let selectedOutputScale = "1x";
 let comparisonMode = "split";
 let revealRafId = null;
 
@@ -360,11 +360,10 @@ function syncStrengthButtons(strengthValue) {
   });
 }
 
-function syncDetailBoostButtons(enabled) {
-  detailBoost = Boolean(enabled);
-  const target = detailBoost ? "true" : "false";
-  detailBoostButtons.forEach((btn) => {
-    btn.setAttribute("aria-pressed", btn.dataset.detailBoost === target ? "true" : "false");
+function syncOutputScaleButtons(scaleValue) {
+  selectedOutputScale = scaleValue === "4k" || scaleValue === "2x" ? scaleValue : "1x";
+  outputScaleButtons.forEach((btn) => {
+    btn.setAttribute("aria-pressed", btn.dataset.outputScale === selectedOutputScale ? "true" : "false");
   });
 }
 
@@ -372,7 +371,7 @@ async function applyEnhancement({ scrollToResult = true } = {}) {
   if (!currentFile || isProcessing) return;
   const runVersion = selectionVersion;
   const usedStrength = selectedStrength;
-  const usedDetailBoost = detailBoost;
+  const usedScale = selectedOutputScale;
   const isRefresh = !comparison.hidden && Boolean(enhancedImageUrl);
   isProcessing = true;
   setActionButtonsBusy(true);
@@ -397,7 +396,7 @@ async function applyEnhancement({ scrollToResult = true } = {}) {
     const formData = new FormData();
     formData.append("file", currentFile, currentFile.name);
     formData.append("strength", usedStrength);
-    formData.append("detailBoost", usedDetailBoost ? "true" : "false");
+    formData.append("outputScale", usedScale);
 
     let response;
     try {
@@ -420,9 +419,11 @@ async function applyEnhancement({ scrollToResult = true } = {}) {
 
     const width = response.headers.get("X-Image-Width");
     const height = response.headers.get("X-Image-Height");
+    const origWidth = response.headers.get("X-Original-Width");
+    const origHeight = response.headers.get("X-Original-Height");
+    const outScale = response.headers.get("X-Output-Scale") || "1x";
     const meanChange = response.headers.get("X-Mean-Absolute-Pixel-Change");
     const changedPixels = response.headers.get("X-Changed-Pixels-Percent");
-    const detailApplied = response.headers.get("X-Detail-Boost-Applied") === "true";
 
     const jpegBlob = await response.blob();
     if (runVersion !== selectionVersion) return;
@@ -455,9 +456,14 @@ async function applyEnhancement({ scrollToResult = true } = {}) {
     downloadJpegLink.download = `${baseName}-enhanced.jpg`;
 
     const parts = [];
-    if (width && height) parts.push(`${width} × ${height} px`);
+    if (width && height) {
+      if (outScale !== "1x" && origWidth && origHeight && (origWidth !== width || origHeight !== height)) {
+        parts.push(`${origWidth}×${origHeight} → ${width}×${height} px (${outScale.toUpperCase()})`);
+      } else {
+        parts.push(`${width} × ${height} px`);
+      }
+    }
     parts.push(`${strengthLabel(usedStrength)} preset`);
-    if (detailApplied) parts.push("Detail+ ON");
     if (meanChange !== null) parts.push(`Avg tone shift ${meanChange}/255`);
     if (changedPixels !== null) parts.push(`${changedPixels}% pixels refined`);
     resultMetrics.textContent = parts.join(" · ");
@@ -506,9 +512,9 @@ strengthButtons.forEach((button) => {
   });
 });
 
-detailBoostButtons.forEach((button) => {
+outputScaleButtons.forEach((button) => {
   button.addEventListener("click", () => {
-    syncDetailBoostButtons(button.dataset.detailBoost === "true");
+    syncOutputScaleButtons(button.dataset.outputScale);
     if (currentFile && !comparison.hidden && !isProcessing) {
       applyEnhancement({ scrollToResult: false });
     }

@@ -12,9 +12,11 @@ export const MAX_IMAGE_PIXELS = 24_000_000;
 
 const TILE_SIZE = 256;
 const TILE_OVERLAP = 32;
-const ESR_TILE_SIZE = 160;
+const ESR_TILE_SIZE = 192;
 const ESR_TILE_OVERLAP = 16;
 const ESR_MAX_WORKING_SIDE = 960;
+const MAX_4K_SIDE = 3840;
+const RETINEX_BORDER_PAD = 8;
 
 const MODEL_DIR = path.join(__dirname, "models");
 const ZERO_DCE_MODEL_PATH = path.join(MODEL_DIR, "zero-dce-pp.onnx");
@@ -205,28 +207,55 @@ function rgbFloatToBytes(rgbFloat, pixelCount) {
 }
 
 /**
- * Resizes an RGB image to an NCHW float32 tensor in [0, 1] with dimensions
- * snapped to multiples of `align` so U-Net / Transformer skip connections match.
+ * Resizes an RGB image to an NCHW float32 tensor in [0, 1] with optional replicate/extend
+ * border padding (eliminates edge/magenta transformer fringes) and dimensions snapped
+ * to multiples of `align` so U-Net / Transformer skip connections match cleanly.
  */
-async function runRgbNetResized(modelPath, rgbBytes, width, height, maxSide, align = 16) {
+async function runRgbNetResized(
+  modelPath,
+  rgbBytes,
+  width,
+  height,
+  maxSide,
+  align = 16,
+  pad = 0,
+) {
   const scale = Math.min(1, maxSide / Math.max(width, height));
-  const rw = Math.max(align, Math.round((width * scale) / align) * align);
-  const rh = Math.max(align, Math.round((height * scale) / align) * align);
+  const innerW = Math.max(align, Math.round((width * scale) / align) * align);
+  const innerH = Math.max(align, Math.round((height * scale) / align) * align);
+  const rw = innerW + pad * 2;
+  const rh = innerH + pad * 2;
 
   const { data: resized } = await sharp(rgbBytes, {
     raw: { width, height, channels: 3 },
   })
-    .resize(rw, rh, { fit: "fill", kernel: "lanczos3" })
+    .resize(innerW, innerH, { fit: "fill", kernel: "lanczos3" })
     .raw()
     .toBuffer({ resolveWithObject: true });
+
+  let padded = resized;
+  if (pad > 0) {
+    padded = await sharp(resized, {
+      raw: { width: innerW, height: innerH, channels: 3 },
+    })
+      .extend({
+        top: pad,
+        bottom: pad,
+        left: pad,
+        right: pad,
+        extendWith: "mirror",
+      })
+      .raw()
+      .toBuffer();
+  }
 
   const plane = rw * rh;
   const input = new Float32Array(3 * plane);
   for (let i = 0; i < plane; i++) {
     const s = i * 3;
-    input[i] = resized[s] / 255;
-    input[plane + i] = resized[s + 1] / 255;
-    input[plane * 2 + i] = resized[s + 2] / 255;
+    input[i] = padded[s] / 255;
+    input[plane + i] = padded[s + 1] / 255;
+    input[plane * 2 + i] = padded[s + 2] / 255;
   }
 
   const session = await loadSession(modelPath);
@@ -234,31 +263,61 @@ async function runRgbNetResized(modelPath, rgbBytes, width, height, maxSide, ali
     [session.inputNames[0]]: new ort.Tensor("float32", input, [1, 3, rh, rw]),
   });
   const tensor = outputs[session.outputNames[0]];
-  const [, , oh, ow] = tensor.dims;
-  const outPlane = oh * ow;
+  const [, , ohFull, owFull] = tensor.dims;
+  const outPlaneFull = ohFull * owFull;
   const outData = tensor.data;
 
-  // Return BOTH resized input and model output so we can transfer the learned
-  // low-frequency delta onto the full-resolution photo with zero sharpness loss.
-  const outRgb = Buffer.allocUnsafe(outPlane * 3);
-  for (let i = 0; i < outPlane; i++) {
-    const d = i * 3;
-    outRgb[d] = Math.round(clamp01(outData[i]) * 255);
-    outRgb[d + 1] = Math.round(clamp01(outData[outPlane + i]) * 255);
-    outRgb[d + 2] = Math.round(clamp01(outData[outPlane * 2 + i]) * 255);
+  // Crop padding back off so only clean interior pixels are returned.
+  const outRgb = Buffer.allocUnsafe(innerW * innerH * 3);
+  for (let y = 0; y < innerH; y++) {
+    const sy = y + pad;
+    const srcRow = sy * owFull + pad;
+    const dstRow = y * innerW;
+    for (let x = 0; x < innerW; x++) {
+      const sp = srcRow + x;
+      const d = (dstRow + x) * 3;
+      outRgb[d] = Math.round(clamp01(outData[sp]) * 255);
+      outRgb[d + 1] = Math.round(clamp01(outData[outPlaneFull + sp]) * 255);
+      outRgb[d + 2] = Math.round(clamp01(outData[outPlaneFull * 2 + sp]) * 255);
+    }
   }
 
-  return { inputRgb: resized, outputRgb: outRgb, rw, rh, ow, oh };
+  return { inputRgb: resized, outputRgb: outRgb, rw: innerW, rh: innerH, ow: innerW, oh: innerH };
 }
 
 /**
  * Transfers a neural model's low-frequency RGB residual (`output - input`)
  * smoothly onto the FULL-resolution image so 100% of native sharpness is kept.
+ * Supports exposure-anchoring (keeps learned local contrast/color without blasting
+ * already well-exposed photos brighter) and chroma/highlight protection.
  */
-async function applyResidualAtFullRes(workingFloat, width, height, modelResult, blend) {
+async function applyResidualAtFullRes(
+  workingFloat,
+  width,
+  height,
+  modelResult,
+  blend,
+  { anchorExposure = 0, protectSaturated = false } = {},
+) {
   if (blend <= 0.001) return;
   const pixelCount = width * height;
   const { inputRgb, outputRgb, rw, rh, ow, oh } = modelResult;
+
+  // Measure the model's global luminance lift so well-exposed photos stay rich & unclipped.
+  let lumShift = 0;
+  if (anchorExposure > 0) {
+    const n = rw * rh;
+    let inSum = 0;
+    let outSum = 0;
+    for (let i = 0; i < n * 3; i += 3) {
+      inSum += inputRgb[i] * 0.2126 + inputRgb[i + 1] * 0.7152 + inputRgb[i + 2] * 0.0722;
+      outSum += outputRgb[i] * 0.2126 + outputRgb[i + 1] * 0.7152 + outputRgb[i + 2] * 0.0722;
+    }
+    const rawLift = (outSum - inSum) / (n * 255);
+    if (rawLift > 0) {
+      lumShift = rawLift * anchorExposure;
+    }
+  }
 
   const [inUp, outUp] = await Promise.all([
     sharp(inputRgb, { raw: { width: rw, height: rh, channels: 3 } })
@@ -271,9 +330,42 @@ async function applyResidualAtFullRes(workingFloat, width, height, modelResult, 
       .toBuffer(),
   ]);
 
-  for (let i = 0; i < pixelCount * 3; i++) {
-    const delta = (outUp[i] - inUp[i]) / 255;
-    workingFloat[i] = clamp01(workingFloat[i] + delta * blend);
+  for (let i = 0; i < pixelCount; i++) {
+    const idx = i * 3;
+    const r0 = workingFloat[idx];
+    const g0 = workingFloat[idx + 1];
+    const b0 = workingFloat[idx + 2];
+
+    let dr = (outUp[idx] - inUp[idx]) / 255 - lumShift;
+    let dg = (outUp[idx + 1] - inUp[idx + 1]) / 255 - lumShift;
+    let db = (outUp[idx + 2] - inUp[idx + 2]) / 255 - lumShift;
+
+    let localBlend = blend;
+    if (protectSaturated) {
+      const maxC = Math.max(r0, g0, b0);
+      const minC = Math.min(r0, g0, b0);
+      const lum = r0 * 0.2126 + g0 * 0.7152 + b0 * 0.0722;
+      const chroma = maxC - minC;
+      // Gently tame positive lift in already-bright highlights & neon-saturated colors
+      const hiGuard = 1 - smoothstep(0.62, 0.94, maxC) * 0.58;
+      const satGuard = 1 - smoothstep(0.38, 0.85, chroma) * 0.35;
+      const dLum = dr * 0.2126 + dg * 0.7152 + db * 0.0722;
+      if (dLum > 0) {
+        localBlend *= hiGuard * satGuard;
+      }
+      // Keep deep blacks silky without muddying them
+      if (lum < 0.08 && dLum < 0) {
+        localBlend *= 0.5;
+      }
+      // Compress extreme positive push so glossy reds/greens stay jewel-toned
+      dr = dr > 0 ? dr * (1 - smoothstep(0.14, 0.42, dr) * 0.4) : dr;
+      dg = dg > 0 ? dg * (1 - smoothstep(0.14, 0.42, dg) * 0.4) : dg;
+      db = db > 0 ? db * (1 - smoothstep(0.14, 0.42, db) * 0.4) : db;
+    }
+
+    workingFloat[idx] = clamp01(r0 + dr * localBlend);
+    workingFloat[idx + 1] = clamp01(g0 + dg * localBlend);
+    workingFloat[idx + 2] = clamp01(b0 + db * localBlend);
   }
 }
 
@@ -573,8 +665,9 @@ async function denoiseChromaFirst(rgbFloat, width, height, scene, notify) {
 
 /**
  * Stage 3: Retinexformer FiveK neural retouching (Apache-2.0, MIT-Adobe FiveK).
- * Runs the transformer at an adaptive working resolution (<= 384px) and transfers
- * its learned low-frequency illumination & color residual onto the FULL-resolution image.
+ * Mirror-pads edges to avoid border fringes, then transfers its learned local
+ * tone & color residual onto the FULL-resolution photo while exposure-anchoring
+ * already-bright images so glossy colors stay deep, rich, and never blown out.
  */
 async function runRetinexformerStage(workingFloat, width, height, scene, strength, requestId) {
   if (!fs.existsSync(RETINEX_MODEL_PATH)) {
@@ -583,13 +676,28 @@ async function runRetinexformerStage(workingFloat, width, height, scene, strengt
   try {
     const pixelCount = width * height;
     const inBytes = rgbFloatToBytes(workingFloat, pixelCount);
-    const res = await runRgbNetResized(RETINEX_MODEL_PATH, inBytes, width, height, 384, 16);
+    const res = await runRgbNetResized(
+      RETINEX_MODEL_PATH,
+      inBytes,
+      width,
+      height,
+      384,
+      16,
+      RETINEX_BORDER_PAD,
+    );
 
-    // Stronger blend on dim/flat photos, balanced on already-bright vivid shots.
-    // Subtle(0.65) -> ~0.55, Balanced(1.0) -> ~0.82, Vivid(1.4) -> 1.0
-    const sceneFactor = scene.p50 < 95 ? 1.06 : scene.p50 > 165 ? 0.84 : 1.0;
-    const blend = clamp(strength * 0.82 * sceneFactor, 0.35, 1.0);
-    await applyResidualAtFullRes(workingFloat, width, height, res, blend);
+    // Dark photos (p50 < 92) get full shadow lift (anchorExposure = 0).
+    // Well-exposed/bright photos (p50 >= 95) anchor exposure so we keep local
+    // contrast, richness, and color depth WITHOUT turning glossy peppers neon!
+    const wellExposed = smoothstep(82, 128, scene.p50);
+    const anchorExposure = wellExposed * 0.88;
+    const satSceneFactor = 1 - smoothstep(42, 88, scene.meanChroma) * 0.22;
+    const blend = clamp(strength * 0.72 * satSceneFactor, 0.3, 0.92);
+
+    await applyResidualAtFullRes(workingFloat, width, height, res, blend, {
+      anchorExposure,
+      protectSaturated: true,
+    });
     return { applied: true, blend };
   } catch (error) {
     console.warn(`[${requestId}] Retinexformer fallback:`, error?.message || error);
@@ -757,22 +865,50 @@ async function buildSceneAndSkinMasks(rgbFloat, width, height, requestId) {
   return { skyMask, personMask, skinMask, skinColorMask };
 }
 
+/** Computes target output dimensions for `1x`, `2x`, or `4k` (max 3840px long side, <= 24 MP). */
+function computeTargetDimensions(width, height, outputScale) {
+  const longSide = Math.max(width, height);
+  let targetW = width;
+  let targetH = height;
+
+  if (outputScale === "2x") {
+    const scale = Math.min(2, MAX_4K_SIDE / longSide);
+    targetW = Math.round(width * scale);
+    targetH = Math.round(height * scale);
+  } else if (outputScale === "4k") {
+    const targetLong = Math.min(MAX_4K_SIDE, Math.max(longSide, longSide * 4));
+    const scale = Math.max(1, targetLong / longSide);
+    targetW = Math.round(width * scale);
+    targetH = Math.round(height * scale);
+  }
+
+  // Always enforce the 24 MP memory safety ceiling
+  if (targetW * targetH > MAX_IMAGE_PIXELS) {
+    const capScale = Math.sqrt(MAX_IMAGE_PIXELS / (targetW * targetH));
+    targetW = Math.max(1, Math.floor(targetW * capScale));
+    targetH = Math.max(1, Math.floor(targetH * capScale));
+  }
+  return { targetW, targetH };
+}
+
 /**
- * Stage 5 (Opt-in): Compact Real-ESRGAN General v3 tiled neural detail restoration.
+ * Stage 5: Compact Real-ESRGAN General v3 tiled neural detail restoration & upscaling.
  * Runs 4× super-resolution on overlapping tiles (capped working resolution for CPU speed),
- * then supersamples cleanly back to native dimensions for crisp, clean, zero-noise detail.
+ * then blends photorealistically onto the target dimensions (`1x`, `2x`, or true `4K`).
  */
 async function runDetailRestoreStage(
   workingFloat,
   skinMask,
   width,
   height,
+  targetW,
+  targetH,
   strength,
   notify,
   requestId,
 ) {
   if (!fs.existsSync(DETAIL_MODEL_PATH)) {
-    return false;
+    return null;
   }
   try {
     const session = await loadSession(DETAIL_MODEL_PATH);
@@ -859,27 +995,41 @@ async function runDetailRestoreStage(
       upRgb[d + 2] = Math.round(clamp01(accB[i] / w) * 255);
     }
 
-    // Supersampled 4× -> 1× downscale for pristine anti-aliased edge clarity
-    const restored = await sharp(upRgb, { raw: { width: outW, height: outH, channels: 3 } })
-      .resize(width, height, { fit: "fill", kernel: "lanczos3" })
-      .raw()
-      .toBuffer();
+    const isUpscale = targetW !== width || targetH !== height;
+    const [restored, lanczosBase] = await Promise.all([
+      sharp(upRgb, { raw: { width: outW, height: outH, channels: 3 } })
+        .resize(targetW, targetH, { fit: "fill", kernel: "lanczos3" })
+        .raw()
+        .toBuffer(),
+      isUpscale
+        ? sharp(inBytes, { raw: { width, height, channels: 3 } })
+            .resize(targetW, targetH, { fit: "fill", kernel: "lanczos3" })
+            .raw()
+            .toBuffer()
+        : Promise.resolve(inBytes),
+    ]);
 
-    // Blend gently so fur/skin stay photorealistic rather than overly painterly
-    const baseBlend = clamp(0.32 + strength * 0.24, 0.35, 0.72);
-    const pixelCount = width * height;
-    for (let i = 0; i < pixelCount; i++) {
-      const b = baseBlend * (1 - clamp01(skinMask[i]) * 0.45);
-      const invB = 1 - b;
-      const d = i * 3;
-      workingFloat[d] = clamp01(workingFloat[d] * invB + (restored[d] / 255) * b);
-      workingFloat[d + 1] = clamp01(workingFloat[d + 1] * invB + (restored[d + 1] / 255) * b);
-      workingFloat[d + 2] = clamp01(workingFloat[d + 2] * invB + (restored[d + 2] / 255) * b);
+    // Slightly stronger neural blend when upscaling so edges are genuinely razor-sharp
+    const baseBlend = isUpscale
+      ? clamp(0.62 + strength * 0.14, 0.65, 0.86)
+      : clamp(0.32 + strength * 0.22, 0.35, 0.68);
+    const outFloat = new Float32Array(targetW * targetH * 3);
+    for (let y = 0; y < targetH; y++) {
+      const sy = Math.min(height - 1, Math.floor((y * height) / targetH));
+      for (let x = 0; x < targetW; x++) {
+        const sx = Math.min(width - 1, Math.floor((x * width) / targetW));
+        const b = baseBlend * (1 - clamp01(skinMask[sy * width + sx]) * 0.38);
+        const invB = 1 - b;
+        const d = (y * targetW + x) * 3;
+        outFloat[d] = clamp01((lanczosBase[d] / 255) * invB + (restored[d] / 255) * b);
+        outFloat[d + 1] = clamp01((lanczosBase[d + 1] / 255) * invB + (restored[d + 1] / 255) * b);
+        outFloat[d + 2] = clamp01((lanczosBase[d + 2] / 255) * invB + (restored[d + 2] / 255) * b);
+      }
     }
-    return true;
+    return outFloat;
   } catch (error) {
     console.warn(`[${requestId}] Real-ESRGAN fallback:`, error?.message || error);
-    return false;
+    return null;
   }
 }
 
@@ -1029,7 +1179,9 @@ export async function enhanceImage(
   options = {},
 ) {
   const strength = clampStrength(options.strength ?? 1.0);
-  const detailBoost = Boolean(options.detailBoost);
+  const rawScale = String(options.outputScale ?? "").toLowerCase();
+  const outputScale = rawScale === "4k" || rawScale === "2x" ? rawScale : "1x";
+  const detailBoost = Boolean(options.detailBoost) || outputScale !== "1x";
   const notify = (stage, status, percent = null) => {
     if (progressCallback) progressCallback(stage, status, percent);
   };
@@ -1078,6 +1230,7 @@ export async function enhanceImage(
     throw new ImageProcessingError("The image decoder returned an unsupported pixel layout.");
   }
 
+  const { targetW, targetH } = computeTargetDimensions(width, height, outputScale);
   const pixelCount = width * height;
   const origRgb = new Uint8Array(pixelCount * 3);
   const alpha = new Uint8Array(pixelCount);
@@ -1104,7 +1257,7 @@ export async function enhanceImage(
   // Stage 2: Chroma-first edge-preserving denoise
   const cleanFloat = await denoiseChromaFirst(workingFloat, width, height, scene, notify);
 
-  // Stage 3: Retinexformer FiveK neural retouching (residual transfer at full resolution)
+  // Stage 3: Retinexformer FiveK neural retouching (exposure-anchored + mirror-padded)
   notify("retinex", "running", 0);
   await yieldEventLoop();
   await runRetinexformerStage(cleanFloat, width, height, scene, strength, requestId);
@@ -1114,7 +1267,7 @@ export async function enhanceImage(
   // Stage 4: SegFormer ADE20K sky & person masking
   notify("masks", "running", 0);
   await yieldEventLoop();
-  const { skyMask, personMask, skinMask, skinColorMask } = await buildSceneAndSkinMasks(
+  let { skyMask, personMask, skinMask, skinColorMask } = await buildSceneAndSkinMasks(
     cleanFloat,
     width,
     height,
@@ -1123,20 +1276,76 @@ export async function enhanceImage(
   notify("masks", "done", 100);
   await yieldEventLoop();
 
-  // Stage 5: Optional compact Real-ESRGAN General v3 tiled detail restoration
+  // Stage 5: Optional compact Real-ESRGAN General v3 tiled restoration / 2× / 4K upscaling
   notify("detail", "running", 0);
   await yieldEventLoop();
   let detailBoostApplied = false;
+  let finalFloat = cleanFloat;
+  let outWidth = width;
+  let outHeight = height;
+  let outAlpha = alpha;
+
   if (detailBoost) {
-    detailBoostApplied = await runDetailRestoreStage(
+    const restored = await runDetailRestoreStage(
       cleanFloat,
       skinMask,
       width,
       height,
+      targetW,
+      targetH,
       strength,
       notify,
       requestId,
     );
+    if (restored) {
+      detailBoostApplied = true;
+      finalFloat = restored;
+      outWidth = targetW;
+      outHeight = targetH;
+    }
+  }
+
+  // Fallback Lanczos3 upscale if Real-ESRGAN wasn't available
+  if (outWidth !== targetW || outHeight !== targetH) {
+    const resized = await sharp(rgbFloatToBytes(finalFloat, pixelCount), {
+      raw: { width, height, channels: 3 },
+    })
+      .resize(targetW, targetH, { fit: "fill", kernel: "lanczos3" })
+      .raw()
+      .toBuffer();
+    finalFloat = new Float32Array(targetW * targetH * 3);
+    for (let i = 0; i < finalFloat.length; i++) finalFloat[i] = resized[i] / 255;
+    outWidth = targetW;
+    outHeight = targetH;
+  }
+
+  if (outWidth !== width || outHeight !== height) {
+    const upscaleMask = (mask) => {
+      const dst = new Float32Array(outWidth * outHeight);
+      for (let y = 0; y < outHeight; y++) {
+        const sy = Math.min(height - 1, Math.floor((y * height) / outHeight));
+        const sRow = sy * width;
+        const dRow = y * outWidth;
+        for (let x = 0; x < outWidth; x++) {
+          dst[dRow + x] = mask[sRow + Math.min(width - 1, Math.floor((x * width) / outWidth))];
+        }
+      }
+      return dst;
+    };
+    const newAlpha = new Uint8Array(outWidth * outHeight);
+    for (let y = 0; y < outHeight; y++) {
+      const sy = Math.min(height - 1, Math.floor((y * height) / outHeight));
+      const sRow = sy * width;
+      const dRow = y * outWidth;
+      for (let x = 0; x < outWidth; x++) {
+        newAlpha[dRow + x] = alpha[sRow + Math.min(width - 1, Math.floor((x * width) / outWidth))];
+      }
+    }
+    skyMask = upscaleMask(skyMask);
+    personMask = upscaleMask(personMask);
+    skinMask = upscaleMask(skinMask);
+    skinColorMask = upscaleMask(skinColorMask);
+    outAlpha = newAlpha;
   }
   notify("detail", "done", 100);
   await yieldEventLoop();
@@ -1145,32 +1354,27 @@ export async function enhanceImage(
   notify("finish", "running", 0);
   await yieldEventLoop();
   const enhancedRgba = finishLabAndDither(
-    cleanFloat,
-    alpha,
+    finalFloat,
+    outAlpha,
     skyMask,
     personMask,
     skinMask,
     skinColorMask,
-    width,
-    height,
+    outWidth,
+    outHeight,
     scene,
     strength,
     detailBoostApplied,
   );
   notify("finish", "done", 100);
 
+  const outPixelCount = outWidth * outHeight;
   let diffSum = 0;
   let changedPixels = 0;
-  const whiteCompositedRgb = Buffer.allocUnsafe(pixelCount * 3);
-  for (let i = 0; i < pixelCount; i++) {
+  const whiteCompositedRgb = Buffer.allocUnsafe(outPixelCount * 3);
+  for (let i = 0; i < outPixelCount; i++) {
     const s = i * 4;
     const d = i * 3;
-    const dr = Math.abs(enhancedRgba[s] - origRgb[d]);
-    const dg = Math.abs(enhancedRgba[s + 1] - origRgb[d + 1]);
-    const db = Math.abs(enhancedRgba[s + 2] - origRgb[d + 2]);
-    diffSum += dr + dg + db;
-    if (dr > 2 || dg > 2 || db > 2) changedPixels++;
-
     const a = enhancedRgba[s + 3] / 255;
     const invA = 1 - a;
     whiteCompositedRgb[d] = Math.round(enhancedRgba[s] * a + 255 * invA);
@@ -1178,19 +1382,43 @@ export async function enhanceImage(
     whiteCompositedRgb[d + 2] = Math.round(enhancedRgba[s + 2] * a + 255 * invA);
   }
 
+  // Compute exact pixel change stats against original resolution
+  let compareRgba = enhancedRgba;
+  if (outWidth !== width || outHeight !== height) {
+    compareRgba = await sharp(whiteCompositedRgb, {
+      raw: { width: outWidth, height: outHeight, channels: 3 },
+    })
+      .resize(width, height, { fit: "fill", kernel: "lanczos3" })
+      .ensureAlpha()
+      .raw()
+      .toBuffer();
+  }
+  for (let i = 0; i < pixelCount; i++) {
+    const s = i * 4;
+    const d = i * 3;
+    const dr = Math.abs(compareRgba[s] - origRgb[d]);
+    const dg = Math.abs(compareRgba[s + 1] - origRgb[d + 1]);
+    const db = Math.abs(compareRgba[s + 2] - origRgb[d + 2]);
+    diffSum += dr + dg + db;
+    if (dr > 2 || dg > 2 || db > 2) changedPixels++;
+  }
+
   const meanAbsChange = diffSum / (pixelCount * 3);
   const changedPixelsPercent = (changedPixels / pixelCount) * 100;
 
   const jpegBuffer = await sharp(whiteCompositedRgb, {
-    raw: { width, height, channels: 3 },
+    raw: { width: outWidth, height: outHeight, channels: 3 },
   })
     .jpeg({ quality: 96, chromaSubsampling: "4:4:4", optimizeCoding: true })
     .toBuffer();
 
   return {
     data: jpegBuffer,
-    width,
-    height,
+    width: outWidth,
+    height: outHeight,
+    origWidth: width,
+    origHeight: height,
+    outputScale,
     meanAbsChange,
     changedPixelsPercent,
     strength,

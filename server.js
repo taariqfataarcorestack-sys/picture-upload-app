@@ -29,7 +29,7 @@ const PROCESSING_STEPS = [
   { id: "denoise", label: "Chroma-first denoise" },
   { id: "retinex", label: "Retinexformer FiveK retouch" },
   { id: "masks", label: "SegFormer scene & skin masks" },
-  { id: "detail", label: "Real-ESRGAN detail boost" },
+  { id: "detail", label: "Real-ESRGAN restore / upscale" },
   { id: "finish", label: "Gamut-safe finish & export" },
 ];
 
@@ -183,6 +183,8 @@ app.post("/api/enhance", (req, res) => {
     const strength = clampStrength(req.body?.strength);
     const detailBoostRaw = String(req.body?.detailBoost ?? "").toLowerCase();
     const detailBoost = detailBoostRaw === "true" || detailBoostRaw === "1";
+    const scaleRaw = String(req.body?.outputScale ?? "1x").toLowerCase();
+    const outputScale = scaleRaw === "4k" || scaleRaw === "2x" ? scaleRaw : "1x";
 
     try {
       const result = await runInProcessingSlot(async () => {
@@ -193,7 +195,7 @@ app.post("/api/enhance", (req, res) => {
           (stage, status, percent = null) => {
             updateProgress(requestId, { stage, status, percent });
           },
-          { strength, detailBoost },
+          { strength, detailBoost, outputScale },
         );
       });
 
@@ -203,6 +205,9 @@ app.post("/api/enhance", (req, res) => {
         "Cache-Control": "no-store",
         "X-Image-Width": String(result.width),
         "X-Image-Height": String(result.height),
+        "X-Original-Width": String(result.origWidth),
+        "X-Original-Height": String(result.origHeight),
+        "X-Output-Scale": result.outputScale,
         "X-Max-Image-Pixels": String(MAX_IMAGE_PIXELS),
         "X-Processing-Location": "on-device",
         "X-Request-ID": requestId,
