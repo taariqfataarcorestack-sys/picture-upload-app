@@ -518,24 +518,26 @@ function analyzeScene(rgb, width, height) {
   }
 
   // Dynamic enhancement strength calibrated conservatively per scene so well-exposed photos
-  // never over-process into chalky highlights or crushed shadows.
+  // never over-process into chalky highlights, and night scenes keep moody cinematic depth.
   let autoStrength = 0.72;
-  if (sceneProfile === "low_light_night" || sceneProfile === "low_light_neon") autoStrength = 1.02;
+  if (sceneProfile === "low_light_night" || sceneProfile === "low_light_neon") autoStrength = 0.88;
   else if (sceneProfile === "high_contrast_hdr") autoStrength = 0.82;
   else if (sceneProfile === "vivid_subject") autoStrength = 0.56;
   else if (sceneProfile === "high_key_daylight") autoStrength = 0.52;
 
-  // Automatic Real-ESRGAN resolution & detail restoration policy (only when model file is valid)
+  // Automatic Real-ESRGAN resolution & detail restoration policy:
+  // Only upscale genuinely small images (<= 900px, below ESR_MAX_WORKING_SIDE so we NEVER
+  // downsample real optical pixels before SR) or genuinely soft/blurry inputs (avgGrad < 8.5).
   const canUseEsrgan =
     fs.existsSync(DETAIL_MODEL_PATH) && modelHealthCache.get(DETAIL_MODEL_PATH) !== false;
   let autoOutputScale = "1x";
   let autoDetailBoost = false;
   let upscaleDecision = "Native optical resolution preserved";
-  if (canUseEsrgan && longSide < 1280 && width * height * 4 <= MAX_IMAGE_PIXELS) {
+  if (canUseEsrgan && longSide <= 900 && width * height * 4 <= MAX_IMAGE_PIXELS) {
     autoOutputScale = "2x";
     autoDetailBoost = true;
     upscaleDecision = "Auto 2x Real-ESRGAN restoration (low-res input)";
-  } else if (canUseEsrgan && avgGrad < 10.5 && longSide <= 2200) {
+  } else if (canUseEsrgan && avgGrad < 8.5 && longSide <= 1600) {
     autoOutputScale = "1x";
     autoDetailBoost = true;
     upscaleDecision = "Auto 1x Real-ESRGAN detail recovery (soft input)";
@@ -786,64 +788,149 @@ async function runRetinexformerStage(workingFloat, width, height, scene, strengt
 }
 
 /**
- * Multi-scale monotonic Local Laplacian-inspired tone mapping (Paris et al. / Indigo style).
- * Uses a TRUE C1-continuous hyperbolic highlight shoulder (derivative == 1.0 at knee, strictly
- * < 1.0 above knee) so highlights are NEVER boosted or blown out.
+ * Stage 3b: True linear-light, dual-scale monotonic tone mapping + semantic relighting.
+ * - Operates in linear RGB luminance (no gamma hue twist or chalky skin blow-out).
+ * - Automatically expands flat/hazy photos to velvety blacks & clean highlights.
+ * - Uses a TRUE C1-continuous hyperbolic highlight shoulder (slope <= 1.0 everywhere).
+ * - When SegFormer detects a backlit portrait, independently lifts the subject (+EV)
+ *   and gently tucks down the bright background/sky so faces look lit by a reflector.
+ * - Applies dual-scale halo-clamped local contrast (fine + macro) for 3D glass pop.
  */
-function applyLocalLaplacianToneMap(workingFloat, width, height, scene, strength) {
+function applyLocalLaplacianToneMap(
+  workingFloat,
+  width,
+  height,
+  scene,
+  strength,
+  { skyMask = null, personMask = null, sceneStats = null } = {},
+) {
   const pixelCount = width * height;
+  const linR = new Float32Array(pixelCount);
+  const linG = new Float32Array(pixelCount);
+  const linB = new Float32Array(pixelCount);
   const lum = new Float32Array(pixelCount);
+
   for (let i = 0; i < pixelCount; i++) {
     const idx = i * 3;
-    lum[i] = workingFloat[idx] * 0.2126 + workingFloat[idx + 1] * 0.7152 + workingFloat[idx + 2] * 0.0722;
+    const r = srgbToLinearScalar(clamp01(workingFloat[idx]));
+    const g = srgbToLinearScalar(clamp01(workingFloat[idx + 1]));
+    const b = srgbToLinearScalar(clamp01(workingFloat[idx + 2]));
+    linR[i] = r;
+    linG[i] = g;
+    linB[i] = b;
+    lum[i] = r * 0.2126 + g * 0.7152 + b * 0.0722;
   }
 
-  const sigma = clamp(Math.min(width, height) / 68, 3.0, 14.0);
-  const base = gaussianBlur1D(lum, width, height, sigma);
+  // Dual-scale edge-preserving luminance decomposition (macro tone + micro texture)
+  const macroSigma = clamp(Math.min(width, height) / 42, 4.0, 18.0);
+  const microSigma = clamp(Math.min(width, height) / 170, 1.4, 6.0);
+  const macroBase = gaussianBlur1D(lum, width, height, macroSigma);
+  const microBase = gaussianBlur1D(lum, width, height, microSigma);
 
-  // Adaptive shadow lift: opens genuinely dark/high-contrast shadows while leaving daylight natural
-  const shadowLift = clamp(
-    (scene.lowLightNeed * 0.28 + (scene.dynamicRange > 155 ? 0.10 : 0.02)) * Math.min(1.1, strength),
-    0.015,
-    0.30,
+  // Measure linear-light percentiles to auto-balance flat vs. high-contrast scenes
+  const isFlatHazy = scene.dynamicRange < 150 && scene.p10 > 24 && scene.p90 < 228;
+  const isBacklit = Boolean(sceneStats?.isBacklitPortrait);
+  const shadowLiftEV = clamp(
+    (scene.lowLightNeed * 0.62 + (scene.dynamicRange > 160 ? 0.30 : 0.08) + (isBacklit ? 0.28 : 0)) *
+      Math.min(1.0, strength),
+    0.04,
+    0.78,
   );
-  // Highlight roll-off engages softly and scales up only when clipped/neon pixels are present
-  const highlightRolloff = clamp(0.28 + scene.clippedPct * 5.0 + scene.neonPct * 9.0, 0.26, 0.88);
-  const clarityGain = clamp((0.05 + (1 - clamp(scene.dynamicRange / 200, 0, 1)) * 0.08) * strength, 0.03, 0.14);
+  // Subtle black anchor to remove hazy veil while keeping dark suits/night shadows velvety
+  const isNight = scene.sceneProfile === "low_light_night" || scene.sceneProfile === "low_light_neon";
+  const blackFloor = isFlatHazy
+    ? clamp((scene.p02 / 255) * 0.32, 0.0, 0.024)
+    : isNight
+      ? 0.008
+      : 0.003;
+  const highlightRolloff = clamp(0.32 + scene.clippedPct * 5.2 + scene.neonPct * 8.5, 0.30, 0.90);
 
-  const knee = scene.lowLightNeed > 0.2 ? 0.62 : 0.70;
+  // C1-continuous filmic knee in linear luminance (1.0 == display white)
+  const knee = scene.lowLightNeed > 0.25 ? 0.50 : 0.58;
   const span = 1 - knee;
-  const shoulderK = 0.55 + highlightRolloff * 0.95;
+  const shoulderK = 0.60 + highlightRolloff * 1.15;
+
+  // Dual-scale local contrast gains (clamped strictly against white/black edge halos)
+  const macroClarity = clamp((isFlatHazy ? 0.22 : 0.16) * Math.min(1.05, strength), 0.08, 0.26);
+  const microClarity = clamp((isFlatHazy ? 0.19 : 0.15) * Math.min(1.05, strength), 0.07, 0.22);
+
+  // Gentle S-contrast pivot around middle gray (0.18 linear) for Leica/Hasselblad dimensional pop
+  const contrastPower = isFlatHazy ? 1.12 : isNight ? 1.07 : scene.dynamicRange > 185 ? 0.99 : 1.06;
+  const midPivot = 0.18;
 
   for (let i = 0; i < pixelCount; i++) {
     const idx = i * 3;
     const origL = lum[i];
-    const bL = base[i];
-    const detail = origL - bL;
+    if (origL <= 1e-5) continue;
 
-    // Monotonic gradient-reversal clamp prevents bright white/dark halos on edges
-    const clampedDetail = clamp(detail, -0.065, 0.065);
+    const bMacro = Math.max(macroBase[i], 0.0015);
+    const bMicro = Math.max(microBase[i], 0.0015);
 
-    // Shadow lift on smooth base luminance + very gentle black anchor (no suit crushing)
-    const shadowWeight = Math.pow(1 - clamp01(bL), 2.5);
-    let mappedBase = bL + shadowLift * 0.24 * shadowWeight * Math.sqrt(Math.max(bL, 0.0001));
-    const blackAnchor = (1 - clamp01(shadowLift * 2.5)) * 0.008 * Math.pow(1 - clamp01(bL), 4.0);
-    mappedBase = Math.max(0, mappedBase - blackAnchor);
+    // Gentle shadow lift in linear space
+    const shadowMask = Math.pow(1 - clamp01(bMacro / 0.55), 2.2);
+    let mapped = bMacro * Math.pow(2, shadowLiftEV * 0.45 * shadowMask);
 
-    // TRUE C1-continuous filmic highlight shoulder: slope <= 1.0 everywhere, NEVER boosts highlights
-    if (mappedBase > knee) {
-      const excess = mappedBase - knee;
-      mappedBase = knee + (span * Math.tanh((excess * shoulderK) / span)) / shoulderK;
+    // Semantic backlit portrait relighting: lift subject, pull back bright sky/background
+    if (isBacklit && personMask) {
+      const p = clamp01(personMask[i]);
+      const subjectLiftEV = 0.36 * p * (1 - smoothstep(0.45, 0.85, bMacro));
+      mapped *= Math.pow(2, subjectLiftEV);
+      if (skyMask) {
+        const s = clamp01(skyMask[i]);
+        const skyPullEV = -0.22 * s * smoothstep(0.28, 0.85, bMacro);
+        mapped *= Math.pow(2, skyPullEV);
+      }
+    } else if (skyMask && scene.clippedPct > 0.008) {
+      const s = clamp01(skyMask[i]);
+      const skyPullEV = -0.14 * s * smoothstep(0.40, 0.90, bMacro);
+      mapped *= Math.pow(2, skyPullEV);
     }
 
-    const newL = clamp01(mappedBase + clampedDetail * (1 + clarityGain));
-    if (origL > 0.002) {
-      const ratio = clamp(newL / origL, 0.72, 1.48);
-      const gain = 1 + (ratio - 1) * 0.88;
-      workingFloat[idx] = clamp01(workingFloat[idx] * gain);
-      workingFloat[idx + 1] = clamp01(workingFloat[idx + 1] * gain);
-      workingFloat[idx + 2] = clamp01(workingFloat[idx + 2] * gain);
+    // Subtle filmic black floor expansion (removes hazy veil cleanly)
+    if (blackFloor > 0.001) {
+      mapped = Math.max(0, (mapped - blackFloor * 0.35) / (1 - blackFloor * 0.35));
     }
+
+    // Gentle linear contrast around 18% middle gray (gives Leica/Hasselblad presence)
+    const pivotScale = Math.pow(Math.max(mapped, 1e-6) / midPivot, contrastPower) * midPivot;
+    mapped = mapped * 0.65 + pivotScale * 0.35;
+
+    // Preserve 100% of native edge contrast via multiplicative ratios (no erased leaf/neon edges!)
+    const personAmt = personMask ? clamp01(personMask[i]) : 0;
+    const microWeight = 1 - personAmt * 0.35;
+    const macroBaseRatio = bMicro / bMacro;
+    const microBaseRatio = origL / bMicro;
+    const macroBoost = clamp(
+      Math.pow(clamp(macroBaseRatio, 0.35, 2.8), macroClarity * (1 - personAmt * 0.25)),
+      0.86,
+      1.16,
+    );
+    const microBoost = clamp(
+      Math.pow(clamp(microBaseRatio, 0.35, 2.8), microClarity * microWeight),
+      0.84,
+      1.18,
+    );
+
+    let newL = mapped * macroBaseRatio * macroBoost * microBaseRatio * microBoost;
+
+    // TRUE C1-continuous filmic highlight shoulder applied AFTER detail restoration:
+    // slope <= 1.0 everywhere, ZERO clipped highlights, ZERO erased sharp edges!
+    if (newL > knee) {
+      const excess = newL - knee;
+      newL = knee + (span * Math.tanh((excess * shoulderK) / span)) / shoulderK;
+    }
+    newL = clamp01(newL);
+
+    const ratio = clamp(newL / origL, 0.62, 1.85);
+    // Preserve hue & avoid over-saturating lifted shadows by mixing slightly toward luminance gain
+    const gain = 1 + (ratio - 1) * 0.92;
+    const outR = clamp01(linR[i] * gain);
+    const outG = clamp01(linG[i] * gain);
+    const outB = clamp01(linB[i] * gain);
+
+    workingFloat[idx] = linearToSrgbScalar(outR);
+    workingFloat[idx + 1] = linearToSrgbScalar(outG);
+    workingFloat[idx + 2] = linearToSrgbScalar(outB);
   }
 }
 
@@ -1230,10 +1317,10 @@ async function runDetailRestoreStage(
         : Promise.resolve(inBytes),
     ]);
 
-    // Slightly stronger neural blend when upscaling so edges are genuinely razor-sharp
+    // Clean neural blend when upscaling genuinely small photos; avoid waxy skin
     const baseBlend = isUpscale
-      ? clamp(0.62 + strength * 0.14, 0.65, 0.86)
-      : clamp(0.32 + strength * 0.22, 0.35, 0.68);
+      ? clamp(0.54 + strength * 0.12, 0.56, 0.78)
+      : clamp(0.28 + strength * 0.20, 0.32, 0.60);
     const outFloat = new Float32Array(targetW * targetH * 3);
     for (let y = 0; y < targetH; y++) {
       const sy = Math.min(height - 1, Math.floor((y * height) / targetH));
@@ -1322,14 +1409,22 @@ function finishLabAndDither(
     }
   }
 
-  // Step 6b: Gentle sky depth, skin protection, muted vibrance, and exact sRGB gamut guard
+  // Step 6b: Hasselblad/Leica-inspired semantic color science & subtractive film density
   const lab = rgbFloatToLab(workingFloat, pixelCount);
-  const skyDepth = 0.032 * Math.min(1.2, strength);
-  const skyBoost = 0.08 * Math.min(1.2, strength);
-  const skyCoolB = -0.65 * Math.min(1.2, strength);
-  const vibBoost = (0.025 + scene.vibranceNeed * 0.07) * Math.min(1.2, strength);
-  const skinWarmA = 0.32 * Math.min(1.15, strength);
-  const skinWarmB = 0.42 * Math.min(1.15, strength);
+  const strC = Math.min(1.1, strength);
+  const skyDepth = 0.048 * strC;
+  const skyBoost = 0.14 * strC;
+  const skyCoolB = -1.15 * strC;
+  const vibBoost = (0.045 + scene.vibranceNeed * 0.085) * strC;
+  const skinWarmA = 0.42 * strC;
+  const skinWarmB = 0.56 * strC;
+  const hasPortrait = Boolean(personMask) && scene.sceneProfile === "backlit_portrait";
+
+  // Subtle editorial vignette center (gentle 4-6% edge falloff mimicking fast prime glass)
+  const vigCx = width * 0.5;
+  const vigCy = height * (hasPortrait ? 0.44 : 0.48);
+  const vigMaxDistSq = vigCx * vigCx + vigCy * vigCy;
+  const vigStrength = scene.lowLightNeed > 0.35 ? 0.035 : 0.055;
 
   for (let i = 0; i < pixelCount; i++) {
     const idx = i * 3;
@@ -1341,22 +1436,54 @@ function finishLabAndDither(
     const foliage = clamp01(foliageMask[i]);
     const chroma = Math.hypot(a, b);
 
-    // Subtle sky density on edge-guided sky mask (capped so hair/roof edges stay halo-free)
-    const skyDarken = skyDepth * sky * smoothstep(38, 86, L) * 100;
-    const newL = clamp(L - skyDarken, 0, 100);
+    // 1. Polarizer-style sky density ONLY on cool/neutral sky (keeps golden sunsets pure gold!)
+    const coolSkyGate = 1 - smoothstep(4, 18, b);
+    const skyActive = sky * coolSkyGate;
+    const skyDarken = skyDepth * skyActive * smoothstep(34, 86, L) * 100;
 
-    // Keep grass/olive foliage organic (do not push chroma neon)
-    const vibMask = 1 - smoothstep(16, 48, chroma);
-    const vib = (vibBoost * vibMask + skyBoost * sky) * (1 - skin * 0.85) * (1 - foliage * 0.52);
-    let outA = a * (1 + vib) * (1 - skin) + (a * 0.995 + skinWarmA) * skin;
+    // 2. Subtractive color density (film-like depth): richer colors get slightly deeper, never neon
+    const richColorMask = smoothstep(20, 62, chroma) * (1 - skin * 0.72) * (1 - smoothstep(82, 96, L));
+    const filmDensity = richColorMask * 2.1 * strC;
+
+    // 3. Subtle prime-lens edge vignette (draws the eye naturally to the subject)
+    const py = Math.floor(i / width);
+    const px = i - py * width;
+    const dx = px - vigCx;
+    const dy = py - vigCy;
+    const r2 = (dx * dx + dy * dy) / vigMaxDistSq;
+    const vignette = Math.pow(clamp01(r2), 1.65) * vigStrength * 100 * (1 - skin * 0.85);
+
+    // 4. Gentle portrait glow: micro-lift shadow-side skin while keeping bright ivory dresses pure
+    const skinLumaLift = skin * smoothstep(18, 62, L) * (1 - smoothstep(72, 90, L)) * 1.45 * strC;
+    const newL = clamp(L - skyDarken - filmDensity - vignette + skinLumaLift, 0, 100);
+
+    // 5. Color richness: gentle muted-tone vibrance + lush cinema emerald foliage + clean skin
+    const vibMask = 1 - smoothstep(18, 52, chroma);
+    const vib = (vibBoost * vibMask + skyBoost * skyActive) * (1 - skin * 0.88) * (1 - foliage * 0.58);
+
+    // Shift radioactive yellow-green foliage slightly cooler & deeper (cinema glass look)
+    const foliageShiftA = -1.25 * foliage * smoothstep(8, 28, chroma) * strC;
+    const foliageShiftB = -1.1 * foliage * smoothstep(12, 36, b) * strC;
+
+    // Subtle filmic split: ultra-clean cool-neutral deep shadows, clean warm-neutral mid-highs
+    const shadowSplit = smoothstep(32, 8, L) * (1 - skin) * 0.35 * strC;
+    const highlightSplit = smoothstep(66, 90, L) * (1 - skyActive) * (1 - smoothstep(92, 99, L)) * 0.25 * strC;
+
+    let outA =
+      a * (1 + vib) * (1 - skin) +
+      (a * 0.985 + skinWarmA) * skin +
+      foliageShiftA;
     let outB =
-      (b * (1 + vib) + skyCoolB * sky * (1 - skin)) * (1 - skin) +
-      (b * 0.995 + skinWarmB) * skin;
+      (b * (1 + vib) + skyCoolB * skyActive * (1 - skin)) * (1 - skin) +
+      (b * 0.985 + skinWarmB) * skin +
+      foliageShiftB -
+      shadowSplit +
+      highlightSplit;
 
     if (!labInSrgbGamut(newL, outA, outB)) {
       let lo = 0;
       let hi = 1;
-      for (let step = 0; step < 5; step++) {
+      for (let step = 0; step < 6; step++) {
         const mid = (lo + hi) * 0.5;
         if (labInSrgbGamut(newL, outA * mid, outB * mid)) lo = mid;
         else hi = mid;
@@ -1370,15 +1497,17 @@ function finishLabAndDither(
     lab[idx + 2] = outB;
   }
 
-  // Step 6c: Overshoot-clamped optical capture sharpening (PSF-inspired, halo-free on foliage/rooflines)
+  // Step 6c: Dual-frequency overshoot-clamped optical capture sharpening (PSF-inspired glass bite)
   if (!detailBoostApplied) {
     const lum = new Float32Array(pixelCount);
     for (let i = 0; i < pixelCount; i++) lum[i] = lab[i * 3] / 100;
-    const softened = gaussianBlur1D(lum, width, height, 0.72);
-    const gainScale = (0.20 + scene.sharpenNeed * 0.30) * Math.min(1.05, strength);
-    const posCap = 0.009 * Math.min(1.05, strength); // tight overshoot clamp eliminates white edge halos
-    const negCap = 0.013 * Math.min(1.05, strength);
-    const noiseFloor = 0.02 + clamp(scene.noiseLevel * 0.0045, 0, 0.03);
+    const fineBlur = gaussianBlur1D(lum, width, height, 0.65);
+    const microBlur = gaussianBlur1D(lum, width, height, 1.85);
+    const fineGain = (0.28 + scene.sharpenNeed * 0.34) * Math.min(1.08, strength);
+    const microGain = 0.14 * Math.min(1.08, strength);
+    const posCap = 0.012 * Math.min(1.05, strength); // crisp eyelashes/lace without white halos
+    const negCap = 0.016 * Math.min(1.05, strength);
+    const noiseFloor = 0.018 + clamp(scene.noiseLevel * 0.0045, 0, 0.032);
 
     for (let y = 0; y < height; y++) {
       const yPrev = y > 0 ? y - 1 : 0;
@@ -1397,17 +1526,18 @@ function finishLabAndDither(
         const mask =
           smoothstep(noiseFloor, 0.14, Math.hypot(gx, gy)) *
           (1 - smoothstep(0.84, 0.96, lum[p])) *
-          (1 - clamp01(skinMask[p]) * 0.88) *
-          (1 - clamp01(foliageMask[p]) * 0.62) * // stops crunchy oil-painting leaves!
+          (1 - clamp01(skinMask[p]) * 0.86) *
+          (1 - clamp01(foliageMask[p]) * 0.54) *
           (1 - clamp01(skyMask[p]) * 0.92);
-        const fine = clamp(lum[p] - softened[p], -negCap, posCap);
-        lab[p * 3] = clamp01(lum[p] + fine * gainScale * mask) * 100;
+        const fine = clamp(lum[p] - fineBlur[p], -negCap, posCap);
+        const micro = clamp(fineBlur[p] - microBlur[p], -negCap * 0.8, posCap * 0.8);
+        lab[p * 3] = clamp01(lum[p] + (fine * fineGain + micro * microGain) * mask) * 100;
       }
     }
   }
 
-  // Step 6d: Subtle calibrated monochrome grain floor (prevents waxy denoised shadows) + Bayer dither
-  const grainAmp = scene.noiseLevel > 2.4 ? clamp((scene.noiseLevel - 2.0) * 0.32, 0.4, 1.35) : 0.35;
+  // Step 6d: Calibrated monochrome film grain floor (prevents waxy shadows) + 8x8 Bayer dither
+  const grainAmp = scene.noiseLevel > 2.4 ? clamp((scene.noiseLevel - 2.0) * 0.30, 0.35, 1.25) : 0.32;
   const finalRgbFloat = labToRgbFloat(lab, pixelCount);
   const rgba = new Uint8Array(pixelCount * 4);
   for (let y = 0; y < height; y++) {
@@ -1530,15 +1660,12 @@ export async function enhanceImage(
   // Stage 2: Chroma-first edge-preserving denoise
   const cleanFloat = await denoiseChromaFirst(workingFloat, width, height, scene, notify);
 
-  // Stage 3: Retinexformer FiveK + monotonic Local Laplacian-inspired tone mapping
+  // Stage 3a: Retinexformer FiveK exposure-anchored residual transfer
   notify("retinex", "running", 0);
   await yieldEventLoop();
   await runRetinexformerStage(cleanFloat, width, height, scene, strength, requestId);
-  applyLocalLaplacianToneMap(cleanFloat, width, height, scene, strength);
-  notify("retinex", "done", 100);
-  await yieldEventLoop();
 
-  // Stage 4: SegFormer ADE20K sky/person/foliage masking + edge-guided matting
+  // Stage 4: SegFormer ADE20K masks BEFORE final tone map so lighting relights subjects semantically
   notify("masks", "running", 0);
   await yieldEventLoop();
   let { skyMask, personMask, skinMask, foliageMask, skinColorMask, sceneStats } =
@@ -1551,6 +1678,15 @@ export async function enhanceImage(
     scene.profileLabel = "Landscape & Foliage";
   }
   notify("masks", "done", 100);
+  await yieldEventLoop();
+
+  // Stage 3b: Linear-light dual-scale filmic tone mapping + semantic backlit portrait relighting
+  applyLocalLaplacianToneMap(cleanFloat, width, height, scene, strength, {
+    skyMask,
+    personMask,
+    sceneStats,
+  });
+  notify("retinex", "done", 100);
   await yieldEventLoop();
 
   // Stage 5: Automatic Real-ESRGAN detail restoration / smart 2× scaling (only when needed)
