@@ -78,6 +78,19 @@ export const SAMPLE_SCENES = [
     ],
   },
   {
+    id: "bride-portrait",
+    title: "Bridal Ivory Portrait",
+    subtitle: "Tests blown white hijab & beaded dress roll-off, warm skin tone, and soft daylight foliage",
+    src: "/api/lab/orig/bride-portrait",
+    thumb: "/api/lab/thumb/bride-portrait",
+    recommendedPreset: "project-indigo",
+    stressPoints: [
+      "Pure white hijab & silver dress beading kept unclipped",
+      "Accurate natural skin warmth without orange drift",
+      "Window blinds & bright sunlit wall separation",
+    ],
+  },
+  {
     id: "wedding-selfie",
     title: "Outdoor Wedding Selfie",
     subtitle: "Tests bright ivory lace dress roll-off, dual skin tones, dark suit, and leaf bokeh",
