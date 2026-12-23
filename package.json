@@ -6,8 +6,8 @@
   "scripts": {
     "dev": "node backend/server.js",
     "start": "node backend/server.js",
-    "build": "node --check backend/server.js && node --check backend/imageProcessor.js && node --check frontend/frontend.js && node --check frontend/optics-lab/app.js && node --check frontend/optics-lab/data/pipelineData.js && node --check frontend/optics-lab/utils/imagePipeline.js && node --check frontend/optics-lab/utils/blueprintCalc.js",
-    "lint": "node --check backend/server.js && node --check backend/imageProcessor.js && node --check frontend/frontend.js && node --check frontend/optics-lab/app.js && node --check frontend/optics-lab/data/pipelineData.js && node --check frontend/optics-lab/utils/imagePipeline.js && node --check frontend/optics-lab/utils/blueprintCalc.js",
+    "build": "node -e 'const fs=require(\"node:fs\"),path=require(\"node:path\"),{execFileSync}=require(\"node:child_process\");const walk=(d)=>fs.readdirSync(d,{withFileTypes:true}).flatMap((e)=>e.isDirectory()?walk(path.join(d,e.name)):e.name.endsWith(\".js\")?[path.join(d,e.name)]:[]);for(const f of [...walk(\"backend\"),...walk(\"frontend\")])execFileSync(process.execPath,[\"--check\",f],{stdio:\"inherit\"});console.log(\"All JS modules syntax-checked.\");'",
+    "lint": "node -e 'const fs=require(\"node:fs\"),path=require(\"node:path\"),{execFileSync}=require(\"node:child_process\");const walk=(d)=>fs.readdirSync(d,{withFileTypes:true}).flatMap((e)=>e.isDirectory()?walk(path.join(d,e.name)):e.name.endsWith(\".js\")?[path.join(d,e.name)]:[]);for(const f of [...walk(\"backend\"),...walk(\"frontend\")])execFileSync(process.execPath,[\"--check\",f],{stdio:\"inherit\"});console.log(\"All JS modules syntax-checked.\");'",
     "test": "node --test frontend/optics-lab/utils/pipeline.test.js"
   },
   "dependencies": {

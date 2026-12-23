@@ -1,0 +1,98 @@
+
+    .lightbox-close:hover {
+      background: rgba(255, 255, 255, 0.14);
+      transform: rotate(90deg);
+    }
+
+    .lightbox-image {
+      width: 100%;
+      height: 100%;
+      max-width: min(96vw, 1680px);
+      max-height: calc(100dvh - 140px);
+      object-fit: contain;
+      border-radius: 8px;
+      animation: photo-arrive 260ms var(--ease-out) both;
+    }
+
+    .lightbox-caption {
+      margin: 0;
+      color: var(--ink-muted);
+      font-size: 0.86rem;
+    }
+
+    input[type="file"] {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+      clip: rect(0, 0, 0, 0);
+      white-space: nowrap;
+      clip-path: inset(50%);
+    }
+
+    @keyframes rise-in {
+      from { opacity: 0; transform: translateY(16px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+
+    @keyframes photo-arrive {
+      from { opacity: 0.55; transform: scale(0.985); }
+      to { opacity: 1; transform: scale(1); }
+    }
+
+    @keyframes aperture-spin {
+      to { transform: rotate(360deg); }
+    }
+
+    @keyframes spin {
+      to { transform: rotate(360deg); }
+    }
+
+    @keyframes scan-sweep {
+      0% { transform: translateY(-120px); }
+      100% { transform: translateY(620px); }
+    }
+
+    @keyframes draw-check {
+      from { stroke-dashoffset: 24; }
+      to { stroke-dashoffset: 0; }
+    }
+
+    @keyframes drift-slow {
+      from { transform: translate(0, 0) scale(1); }
+      to { transform: translate(-28px, 24px) scale(1.06); }
+    }
+
+    @media (max-width: 960px) {
+      .hero-split,
+      .workspace {
+        grid-template-columns: 1fr;
+      }
+
+      .overview-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+
+      .drop-zone { min-height: 320px; }
+    }
+
+    @media (max-width: 767px) {
+      .topbar { gap: 12px; height: auto; flex-wrap: wrap; padding: 0; }
+      .topbar > .wordmark { margin-left: 16px; height: 54px; display: inline-flex; align-items: center; }
+      .topbar > .btn { margin-right: 16px; }
+      .topbar-nav { display: none; }
+      .mobile-site-tabs { display: flex; width: 100%; }
+      .overview-grid,
+      .comparison-grid { grid-template-columns: 1fr; }
+      .final-actions .btn { flex: 1 1 auto; }
+      .split-handle { width: 38px; height: 38px; }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      html { scroll-behavior: auto; }
+      *, *::before, *::after {
+        animation-duration: 0.01ms !important;
+        animation-iteration-count: 1 !important;
+        transition-duration: 0.01ms !important;
+      }
+    }

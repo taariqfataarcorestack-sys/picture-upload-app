@@ -1,0 +1,231 @@
+
+    .error-msg {
+      min-height: 1.4em;
+      margin: 14px 0 0;
+      color: var(--danger);
+      font-size: 0.88rem;
+      font-weight: 500;
+    }
+
+    /* Full-width studio highlights row below hero split */
+    .pipeline-overview {
+      margin-top: clamp(48px, 6vw, 80px);
+      padding-top: 32px;
+      border-top: 1px solid var(--line);
+    }
+
+    .section-kicker {
+      color: var(--ink-soft);
+      font-size: 0.8rem;
+      font-weight: 600;
+      margin: 0 0 24px;
+    }
+
+    .overview-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 32px 40px;
+    }
+
+    .overview-item {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .overview-index {
+      font-family: var(--font-mono);
+      font-size: 0.78rem;
+      color: var(--amber);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .overview-title {
+      margin: 0;
+      font-family: var(--font-display);
+      font-size: 1.08rem;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+    }
+
+    .overview-desc {
+      margin: 0;
+      color: var(--ink-muted);
+      font-size: 0.9rem;
+      line-height: 1.55;
+    }
+
+    /* Active editing workspace once an image is chosen */
+    .workspace {
+      display: grid;
+      grid-template-columns: minmax(0, 1.35fr) minmax(300px, 380px);
+      gap: clamp(24px, 4vw, 48px);
+      align-items: start;
+      animation: rise-in 480ms var(--ease-out) both;
+    }
+
+    .stage-frame {
+      position: relative;
+      border-radius: var(--radius-lg);
+      border: 1px solid var(--line);
+      background: var(--surface);
+      overflow: hidden;
+    }
+
+    .stage-viewport {
+      position: relative;
+      min-height: 360px;
+      max-height: 600px;
+      display: grid;
+      place-items: center;
+      background:
+        radial-gradient(circle at 50% 50%, rgba(255, 255, 255, 0.025), transparent 72%),
+        #07080B;
+      overflow: hidden;
+    }
+
+    .stage-image {
+      width: 100%;
+      max-height: 600px;
+      object-fit: contain;
+      display: block;
+      transition: filter 320ms var(--ease-out), opacity 320ms var(--ease-out);
+      animation: photo-arrive 480ms var(--ease-out) both;
+    }
+
+    /* Darkroom scanning beam animation while enhancing */
+    .scan-overlay {
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+      opacity: 0;
+      transition: opacity 280ms var(--ease-out);
+      background: linear-gradient(180deg, rgba(232, 184, 75, 0.04) 0%, transparent 100%);
+    }
+
+    .stage-frame.is-processing .scan-overlay {
+      opacity: 1;
+    }
+
+    .scan-beam {
+      position: absolute;
+      left: 0;
+      right: 0;
+      height: 110px;
+      top: 0;
+      background: linear-gradient(
+        180deg,
+        transparent 0%,
+        rgba(232, 184, 75, 0.08) 55%,
+        rgba(232, 184, 75, 0.55) 97%,
+        rgba(255, 240, 194, 0.95) 100%
+      );
+      transform: translateY(-120px);
+      will-change: transform;
+    }
+
+    .stage-frame.is-processing .scan-beam {
+      animation: scan-sweep 2.1s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+    }
+
+    .stage-footer {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      padding: 16px 20px;
+      border-top: 1px solid var(--line);
+    }
+
+    .file-info { min-width: 0; }
+
+    .file-name {
+      margin: 0;
+      font-weight: 700;
+      font-size: 0.92rem;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .file-meta {
+      margin: 2px 0 0;
+      color: var(--ink-muted);
+      font-family: var(--font-mono);
+      font-size: 0.78rem;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .zoom-trigger {
+      display: block;
+      width: 100%;
+      padding: 0;
+      border: 0;
+      background: transparent;
+      cursor: zoom-in;
+      color: inherit;
+    }
+
+    /* Right control rail — hairline separation, zero nested box soup */
+    .control-rail {
+      display: flex;
+      flex-direction: column;
+      gap: 24px;
+      padding: 28px 0 8px;
+      border-top: 1px solid var(--line);
+    }
+
+    .control-heading {
+      margin: 0;
+      font-family: var(--font-display);
+      font-size: 1.55rem;
+      font-weight: 800;
+      letter-spacing: -0.03em;
+    }
+
+    .control-desc {
+      margin: -14px 0 0;
+      color: var(--ink-muted);
+      font-size: 0.9rem;
+    }
+
+    .control-group {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .control-label {
+      color: var(--ink-muted);
+      font-size: 0.8rem;
+      font-weight: 600;
+    }
+
+    .segmented-control {
+      display: inline-flex;
+      width: 100%;
+      gap: 4px;
+      padding: 4px;
+      border-radius: 12px;
+      background: var(--surface);
+      border: 1px solid var(--line);
+    }
+
+    .segmented-control-compact { width: auto; }
+
+    .segment-btn {
+      flex: 1;
+      min-height: 36px;
+      padding: 0 14px;
+      border: 0;
+      border-radius: 8px;
+      background: transparent;
+      color: var(--ink-muted);
+      font-family: var(--font-body);
+      font-size: 0.82rem;
+      font-weight: 600;
+      white-space: nowrap;
+      flex-shrink: 0;
+      cursor: pointer;
+      transition: background-color 180ms var(--ease-out), color 180ms var(--ease-out);
+    }

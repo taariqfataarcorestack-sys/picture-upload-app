@@ -132,6 +132,8 @@ app.get("/frontend.js", (_req, res) => {
 });
 
 app.use("/assets", express.static(ASSETS_DIR));
+app.use("/styles", express.static(path.join(FRONTEND_DIR, "styles")));
+app.use("/js", express.static(path.join(FRONTEND_DIR, "js")));
 app.use("/optics-lab", express.static(OPTICS_LAB_DIR, { index: false }));
 
 app.get(
