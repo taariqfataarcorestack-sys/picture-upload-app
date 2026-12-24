@@ -45,6 +45,7 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
+          gradle-version: '8.14.3'
           cache-read-only: false
 
       - name: Cache Android SDK 36
@@ -86,8 +87,13 @@ jobs:
       - name: Build standalone debug APK
         working-directory: android
         run: |
-          chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon --parallel --build-cache
+          if [ -f ./gradlew ] && [ -f gradle/wrapper/gradle-wrapper.jar ]; then
+            chmod +x gradlew
+            ./gradlew assembleDebug --no-daemon --parallel --build-cache
+          else
+            echo "Gradle wrapper missing in repo; building with Gradle 8.14.3"
+            gradle assembleDebug --no-daemon --parallel --build-cache
+          fi
 
       - name: Prepare APK artifact
         run: cp android/app/build/outputs/apk/debug/app-debug.apk PictureStudio.apk
