@@ -10,7 +10,7 @@ import {
   DETAIL_MODEL_PATH,
 } from "./config.js";
 import { clamp, clamp01, rgbFloatToBytes, yieldEventLoop } from "./color.js";
-import { tileStarts, buildTileWeights } from "./filters.js";
+import { tileStarts, buildTileWeights, boxBlur1DPass } from "./filters.js";
 import { loadSession } from "./models.js";
 
 /** Computes target output dimensions for `1x` or `2x` (max 3840px long side, <= 24 MP). */
@@ -37,7 +37,8 @@ export function computeTargetDimensions(width, height, outputScale) {
 /**
  * Stage 5: Compact Real-ESRGAN General v3 tiled neural detail restoration & upscaling.
  * Runs 4x super-resolution on overlapping tiles (capped working resolution for CPU speed),
- * then blends photorealistically onto the target dimensions (`1x` or `2x`).
+ * then transfers ONLY its neural detail (tone-locked via frequency separation) onto the
+ * calibrated Lanczos base so shadows, dark foliage, and colors are NEVER crushed darker.
  */
 export async function runDetailRestoreStage(
   workingFloat,
@@ -152,21 +153,62 @@ export async function runDetailRestoreStage(
         : Promise.resolve(inBytes),
     ]);
 
-    // Clean neural blend when upscaling genuinely small photos; avoid waxy skin
-    const baseBlend = isUpscale
-      ? clamp(0.54 + strength * 0.12, 0.56, 0.78)
-      : clamp(0.28 + strength * 0.20, 0.32, 0.60);
-    const outFloat = new Float32Array(targetW * targetH * 3);
+    // Frequency-separated tone lock: removes Real-ESRGAN's shadow/foliage-crushing bias
+    // while keeping 100% of its neural edge crispness on hair, leaves, faces, and textures.
+    const outN = targetW * targetH;
+    const baseL = new Float32Array(outN);
+    const restL = new Float32Array(outN);
+    for (let i = 0; i < outN; i++) {
+      const d = i * 3;
+      baseL[i] = (lanczosBase[d] * 0.2126 + lanczosBase[d + 1] * 0.7152 + lanczosBase[d + 2] * 0.0722) / 255;
+      restL[i] = (restored[d] * 0.2126 + restored[d + 1] * 0.7152 + restored[d + 2] * 0.0722) / 255;
+    }
+    const baseLow = new Float32Array(outN);
+    const restLow = new Float32Array(outN);
+    const lockRadius = clamp(Math.round(Math.min(targetW, targetH) / 140), 4, 10);
+    boxBlur1DPass(baseL, baseLow, targetW, targetH, lockRadius);
+    boxBlur1DPass(restL, restLow, targetW, targetH, lockRadius);
+
+    // Skin-safe, edge-directed, tone-locked blend:
+    // Keeps natural freckles, skin pores, hair flyaways, linen weave, and wing scales from Lanczos3
+    // while transferring Real-ESRGAN's anti-aliased edge clarity only where structural edges benefit.
+    const baseFlatBlend = isUpscale
+      ? clamp(0.16 + strength * 0.08, 0.16, 0.28)
+      : clamp(0.12 + strength * 0.08, 0.12, 0.24);
+    const edgeExtraBlend = isUpscale ? 0.30 : 0.24;
+    const outFloat = new Float32Array(outN * 3);
     for (let y = 0; y < targetH; y++) {
       const sy = Math.min(height - 1, Math.floor((y * height) / targetH));
+      const yPrev = y > 0 ? y - 1 : 0;
+      const yNext = y < targetH - 1 ? y + 1 : targetH - 1;
       for (let x = 0; x < targetW; x++) {
         const sx = Math.min(width - 1, Math.floor((x * width) / targetW));
-        const b = baseBlend * (1 - clamp01(skinMask[sy * width + sx]) * 0.38);
-        const invB = 1 - b;
-        const d = (y * targetW + x) * 3;
-        outFloat[d] = clamp01((lanczosBase[d] / 255) * invB + (restored[d] / 255) * b);
-        outFloat[d + 1] = clamp01((lanczosBase[d + 1] / 255) * invB + (restored[d + 1] / 255) * b);
-        outFloat[d + 2] = clamp01((lanczosBase[d + 2] / 255) * invB + (restored[d + 2] / 255) * b);
+        const xPrev = x > 0 ? x - 1 : 0;
+        const xNext = x < targetW - 1 ? x + 1 : targetW - 1;
+        const p = y * targetW + x;
+        const d = p * 3;
+        const skinAmt = clamp01(skinMask[sy * width + sx]);
+
+        const gx = baseL[y * targetW + xNext] - baseL[y * targetW + xPrev];
+        const gy = baseL[yNext * targetW + x] - baseL[yPrev * targetW + x];
+        const grad = Math.hypot(gx, gy);
+        const edgeT = clamp01((grad - 0.04) / 0.14);
+
+        const b = (baseFlatBlend + edgeExtraBlend * edgeT) * (1 - skinAmt * 0.92);
+
+        const r0 = lanczosBase[d] / 255;
+        const g0 = lanczosBase[d + 1] / 255;
+        const b0 = lanczosBase[d + 2] / 255;
+
+        // Add back the exact local macro luminance offset so dark trees & shadows NEVER crush
+        const toneRestore = baseLow[p] - restLow[p];
+        const rr = clamp01(restored[d] / 255 + toneRestore);
+        const rg = clamp01(restored[d + 1] / 255 + toneRestore);
+        const rb = clamp01(restored[d + 2] / 255 + toneRestore);
+
+        outFloat[d] = clamp01(r0 * (1 - b) + rr * b);
+        outFloat[d + 1] = clamp01(g0 * (1 - b) + rg * b);
+        outFloat[d + 2] = clamp01(b0 * (1 - b) + rb * b);
       }
     }
     return outFloat;

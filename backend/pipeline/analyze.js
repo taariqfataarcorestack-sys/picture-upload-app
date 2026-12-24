@@ -183,13 +183,13 @@ export function analyzeScene(rgb, width, height) {
   let autoOutputScale = "1x";
   let autoDetailBoost = false;
   let upscaleDecision = "Native optical resolution preserved";
-  if (longSide <= 900 && width * height * 4 <= MAX_IMAGE_PIXELS) {
+  if (longSide < 560 && width * height * 4 <= MAX_IMAGE_PIXELS) {
     autoOutputScale = "2x";
     autoDetailBoost = true;
     upscaleDecision = canUseEsrgan
       ? "Auto 2x Real-ESRGAN restoration (low-res input)"
       : "Auto 2x Optical Super-Res (low-res input)";
-  } else if (canUseEsrgan && avgGrad < 6.5 && p99Grad < 24 && longSide <= 1600) {
+  } else if (canUseEsrgan && avgGrad < 4.5 && p99Grad < 20 && longSide <= 1600) {
     autoOutputScale = "1x";
     autoDetailBoost = true;
     upscaleDecision = "Auto 1x Real-ESRGAN detail recovery (soft input)";

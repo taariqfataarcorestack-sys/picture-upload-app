@@ -132,6 +132,8 @@ export async function buildSceneAndSkinMasks(rgbFloat, width, height, requestId)
   }
 
   const skinMask = new Float32Array(pixelCount);
+  const hairMask = new Float32Array(pixelCount);
+  const eyeBrowMask = new Float32Array(pixelCount);
   let personLumSum = 0;
   let personCount = 0;
   let skinLumSum = 0;
@@ -141,21 +143,81 @@ export async function buildSceneAndSkinMasks(rgbFloat, width, height, requestId)
   let foliageCount = 0;
   let skyCount = 0;
 
-  for (let i = 0; i < pixelCount; i++) {
-    skinMask[i] = clamp01(personMask[i] * skinColorMask[i]);
-    if (personMask[i] > 0.5) {
-      personLumSum += lumGuide[i];
-      personCount++;
-      if (skinMask[i] > 0.45) {
+  let skinMinX = width;
+  let skinMaxX = 0;
+  let skinMinY = height;
+  let skinMaxY = 0;
+
+  for (let y = 0; y < height; y++) {
+    const rowOff = y * width;
+    for (let x = 0; x < width; x++) {
+      const i = rowOff + x;
+      const sm = clamp01(personMask[i] * skinColorMask[i]);
+      skinMask[i] = sm;
+      if (sm > 0.45) {
+        if (x < skinMinX) skinMinX = x;
+        if (x > skinMaxX) skinMaxX = x;
+        if (y < skinMinY) skinMinY = y;
+        if (y > skinMaxY) skinMaxY = y;
         skinLumSum += lumGuide[i];
         skinCount++;
       }
-    } else {
-      bgLumSum += lumGuide[i];
-      bgCount++;
+      if (personMask[i] > 0.5) {
+        personLumSum += lumGuide[i];
+        personCount++;
+      } else {
+        bgLumSum += lumGuide[i];
+        bgCount++;
+      }
+      if (foliageMask[i] > 0.5) foliageCount++;
+      if (skyMask[i] > 0.5) skyCount++;
     }
-    if (foliageMask[i] > 0.5) foliageCount++;
-    if (skyMask[i] > 0.5) skyCount++;
+  }
+
+  // Derive hair & eye/brow/lash sub-masks when a clear person/face is present
+  const hasFaceRegion = skinCount > Math.max(80, pixelCount * 0.005) && skinMaxY > skinMinY + 12 && skinMaxX > skinMinX + 12;
+  if (hasFaceRegion) {
+    const faceH = skinMaxY - skinMinY;
+    const faceW = skinMaxX - skinMinX;
+    const hairMaxY = Math.min(height - 1, Math.round(skinMaxY + faceH * 0.35));
+    const eyeMinY = Math.max(0, Math.round(skinMinY + faceH * 0.08));
+    const eyeMaxY = Math.min(height - 1, Math.round(skinMinY + faceH * 0.56));
+    const eyeMinX = Math.max(0, Math.round(skinMinX + faceW * 0.05));
+    const eyeMaxX = Math.min(width - 1, Math.round(skinMaxX - faceW * 0.05));
+    const meanSkinL = skinCount > 0 ? skinLumSum / skinCount : 0.45;
+
+    for (let y = 0; y < height; y++) {
+      const y0 = y > 0 ? y - 1 : 0;
+      const y1 = y < height - 1 ? y + 1 : height - 1;
+      const rowOff = y * width;
+      for (let x = 0; x < width; x++) {
+        const x0 = x > 0 ? x - 1 : 0;
+        const x1 = x < width - 1 ? x + 1 : width - 1;
+        const i = rowOff + x;
+        const pAmt = personMask[i];
+        if (pAmt < 0.25) continue;
+
+        const cL = lumGuide[i];
+        const gx = lumGuide[rowOff + x1] - lumGuide[rowOff + x0];
+        const gy = lumGuide[y1 * width + x] - lumGuide[y0 * width + x];
+        const grad = Math.hypot(gx, gy);
+
+        // Hair: textured non-skin pixels inside the upper person silhouette (crown, curls, rim-lit flyaways)
+        if (y <= hairMaxY) {
+          const nonSkin = clamp01(1 - skinMask[i] * 1.4);
+          const texturedOrDark = Math.max(smoothstep(0.025, 0.09, grad), 1 - smoothstep(0.28, 0.52, cL));
+          hairMask[i] = clamp01(pAmt * nonSkin * texturedOrDark);
+        }
+
+        // Eyes / brows / lashes: dark high-contrast detail strictly inside upper-mid face zone
+        if (y >= eyeMinY && y <= eyeMaxY && x >= eyeMinX && x <= eyeMaxX) {
+          const darkerThanSkin = smoothstep(0.04, 0.22, meanSkinL - cL);
+          const contrastEdge = smoothstep(0.025, 0.11, grad);
+          const nearSkin = smoothstep(0.08, 0.42, personMask[i]);
+          eyeBrowMask[i] = clamp01(nearSkin * darkerThanSkin * contrastEdge);
+        }
+      }
+    }
   }
 
   const personCoverage = personCount / Math.max(1, pixelCount);
@@ -172,6 +234,8 @@ export async function buildSceneAndSkinMasks(rgbFloat, width, height, requestId)
     skyMask,
     personMask,
     skinMask,
+    hairMask,
+    eyeBrowMask,
     foliageMask,
     skinColorMask,
     sceneStats: {
@@ -183,6 +247,7 @@ export async function buildSceneAndSkinMasks(rgbFloat, width, height, requestId)
       bgMeanLum,
       isBacklitPortrait,
       faceTrulyDark,
+      hasFaceRegion,
     },
   };
 }

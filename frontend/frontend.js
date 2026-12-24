@@ -18,11 +18,14 @@ let enhancedImageUrl = null;
 let enhancedPngUrl = null;
 let enhancedWebpUrl = null;
 let currentFile = null;
+let currentBracketFiles = null;
 let selectionVersion = 0;
 let isProcessing = false;
 let currentStyle = "auto";
 let currentAdjustments = { clean: 0, sharpness: 0, shadows: 0, vibrance: 0, dehaze: 0 };
 let currentSummaryText = "";
+let autoDirectorEnabled = localStorage.getItem("ps_auto_director") === "1";
+if (dom.autoDirectorToggle) dom.autoDirectorToggle.checked = autoDirectorEnabled;
 
 const getUrls = () => ({ currentImageUrl, enhancedImageUrl });
 const openPicker = () => dom.input.click();
@@ -167,9 +170,15 @@ function showImage(file) {
     if (currentImageUrl) URL.revokeObjectURL(currentImageUrl);
     clearEnhancedOutput(revokeEnhancedUrls);
     dom.processingSteps.hidden = true;
+    if (dom.directorNote) {
+      dom.directorNote.hidden = true;
+      dom.directorNote.textContent = "";
+      dom.directorNote.classList.remove("is-error");
+    }
     resetProcessingSteps();
     currentImageUrl = imageUrl;
     currentFile = file;
+    currentBracketFiles = null;
     dom.previewImage.src = imageUrl;
     dom.fileName.textContent = file.name;
     const kb = Math.max(1, Math.round(file.size / 1024));
@@ -178,9 +187,12 @@ function showImage(file) {
     dom.heroSplit.hidden = true;
     dom.preview.hidden = false;
     window.scrollTo({ top: 0, behavior: dom.reducedMotion ? "auto" : "smooth" });
-    // Automatically run the adaptive 6-stage computational pipeline (zero manual options)
     if (!isProcessing) {
-      applyEnhancement({ scrollToResult: true });
+      if (autoDirectorEnabled && hasBackendApi()) {
+        runDirectorThenEnhance(selectionToken);
+      } else {
+        applyEnhancement({ scrollToResult: true });
+      }
     } else {
       setProcessingStatus("Finishing the previous photo first — drop again once complete.");
     }
@@ -192,6 +204,90 @@ function showImage(file) {
     }
   };
   image.src = imageUrl;
+}
+
+function handleFiles(fileList) {
+  const valid = [...(fileList || [])].filter(isSupportedImageFile).slice(0, 5);
+  if (valid.length === 0) {
+    dom.errorMessage.textContent = "Unsupported file type. Choose JPG, PNG, WebP, HEIC/AVIF, or TIFF photos.";
+    return;
+  }
+  if (valid.length === 1) {
+    showImage(valid[0]);
+    return;
+  }
+  if (!hasBackendApi()) {
+    dom.errorMessage.textContent = "Multi-frame HDR fusion requires an online backend connection.";
+    return;
+  }
+  dom.errorMessage.textContent = "";
+  const selectionToken = ++selectionVersion;
+  const lead = valid[0];
+  const imageUrl = URL.createObjectURL(lead);
+  const image = new Image();
+  image.onload = () => {
+    if (selectionToken !== selectionVersion) {
+      URL.revokeObjectURL(imageUrl);
+      return;
+    }
+    if (currentImageUrl) URL.revokeObjectURL(currentImageUrl);
+    clearEnhancedOutput(revokeEnhancedUrls);
+    dom.processingSteps.hidden = true;
+    resetProcessingSteps();
+    currentImageUrl = imageUrl;
+    currentFile = lead;
+    currentBracketFiles = valid;
+    dom.previewImage.src = imageUrl;
+    dom.fileName.textContent = `${valid.length}-frame HDR stack (${lead.name})`;
+    const totalMb = (valid.reduce((s, f) => s + f.size, 0) / (1024 * 1024)).toFixed(1);
+    dom.fileSize.textContent = `${image.naturalWidth} × ${image.naturalHeight} px · ${valid.length} brackets · ${totalMb} MB`;
+    dom.heroSplit.hidden = true;
+    dom.preview.hidden = false;
+    window.scrollTo({ top: 0, behavior: dom.reducedMotion ? "auto" : "smooth" });
+    if (!isProcessing) applyEnhancement({ scrollToResult: true });
+  };
+  image.onerror = () => {
+    URL.revokeObjectURL(imageUrl);
+    if (selectionToken === selectionVersion) {
+      dom.errorMessage.textContent = "Couldn't read the selected HDR bracket photos.";
+    }
+  };
+  image.src = imageUrl;
+}
+
+async function runDirectorThenEnhance(runToken) {
+  if (!currentFile || !hasBackendApi()) return;
+  if (dom.directorNote) {
+    dom.directorNote.textContent = "AI Director auto-tuning style & optics…";
+    dom.directorNote.classList.remove("is-error");
+    dom.directorNote.hidden = false;
+  }
+  try {
+    const fd = new FormData();
+    fd.append("file", currentFile, currentFile.name);
+    const resp = await fetch(apiUrl("/api/direct"), { method: "POST", body: fd });
+    if (resp.ok && runToken === selectionVersion) {
+      const recipe = await resp.json();
+      currentStyle = typeof recipe.style === "string" ? recipe.style : "auto";
+      currentAdjustments = {
+        clean: Number(recipe.adjustments?.clean) || 0,
+        sharpness: Number(recipe.adjustments?.sharpness) || 0,
+        shadows: Number(recipe.adjustments?.shadows) || 0,
+        vibrance: Number(recipe.adjustments?.vibrance) || 0,
+        dehaze: Number(recipe.adjustments?.dehaze) || 0,
+      };
+      syncStyleAndSliderUi();
+      if (dom.directorNote) {
+        dom.directorNote.textContent = `AI Director (${recipe.styleLabel || "Auto HDR"}): ${recipe.reason || "Recipe applied."}`;
+        dom.directorNote.hidden = false;
+      }
+    }
+  } catch {
+    if (runToken === selectionVersion && dom.directorNote) dom.directorNote.hidden = true;
+  }
+  if (runToken === selectionVersion && !isProcessing) {
+    applyEnhancement({ scrollToResult: true });
+  }
 }
 
 async function applyEnhancement({ scrollToResult = true } = {}) {
@@ -220,6 +316,7 @@ async function applyEnhancement({ scrollToResult = true } = {}) {
     let autoSummary;
     let meanChange = null;
     let changedPixels = null;
+    let exifSummary = null;
     let imageMetrics = null;
 
     if (useBackend) {
@@ -227,15 +324,21 @@ async function applyEnhancement({ scrollToResult = true } = {}) {
         if (runVersion === selectionVersion) renderProcessingProgress(payload);
       });
 
+      const isHdrStack = Array.isArray(currentBracketFiles) && currentBracketFiles.length >= 2;
       const formData = new FormData();
-      formData.append("file", currentFile, currentFile.name);
+      if (isHdrStack) {
+        for (const f of currentBracketFiles) formData.append("files", f, f.name);
+        formData.append("ultraHdr", "1");
+      } else {
+        formData.append("file", currentFile, currentFile.name);
+        formData.append("adjustments", JSON.stringify(currentAdjustments));
+      }
       formData.append("style", currentStyle);
-      formData.append("adjustments", JSON.stringify(currentAdjustments));
 
       let response = null;
       let networkFailed = false;
       try {
-        response = await fetch(apiUrl("/api/enhance"), {
+        response = await fetch(apiUrl(isHdrStack ? "/api/enhance-hdr" : "/api/enhance"), {
           method: "POST",
           headers: { "X-Request-ID": requestId },
           body: formData,
@@ -281,6 +384,7 @@ async function applyEnhancement({ scrollToResult = true } = {}) {
         autoSummary = response.headers.get("X-Auto-Summary");
         meanChange = response.headers.get("X-Mean-Absolute-Pixel-Change");
         changedPixels = response.headers.get("X-Changed-Pixels-Percent");
+        exifSummary = response.headers.get("X-Exif-Summary");
         const rawMetrics = response.headers.get("X-Image-Metrics");
         if (rawMetrics) {
           try {
@@ -363,6 +467,7 @@ async function applyEnhancement({ scrollToResult = true } = {}) {
         : "";
     const parts = [];
     if (autoSummary) parts.push(autoSummary);
+    if (exifSummary) parts.push(exifSummary);
     if (resText) parts.push(resText);
     if (meanChange !== null) parts.push(`Avg tone shift ${meanChange}/255`);
     if (changedPixels !== null) parts.push(`${changedPixels}% pixels refined`);
@@ -440,6 +545,55 @@ dom.enhanceAnotherBtn.addEventListener("click", openPicker);
 dom.downloadJpegLink.addEventListener("click", (event) => {
   handleNativeDownload(event, currentEnhancedJpegBlob, dom.downloadJpegLink.download || "picture-enhanced.jpg", "image/jpeg");
 });
+dom.downloadUhdrBtn?.addEventListener("click", async () => {
+  if (!currentFile || !hasBackendApi() || isProcessing) return;
+  const origText = dom.downloadUhdrBtn.textContent.trim();
+  dom.downloadUhdrBtn.disabled = true;
+  dom.downloadUhdrBtn.textContent = "Encoding HDR…";
+  try {
+    const isHdrStack = Array.isArray(currentBracketFiles) && currentBracketFiles.length >= 2;
+    const fd = new FormData();
+    if (isHdrStack) {
+      for (const f of currentBracketFiles) fd.append("files", f, f.name);
+    } else {
+      fd.append("file", currentFile, currentFile.name);
+      fd.append("adjustments", JSON.stringify(currentAdjustments));
+    }
+    fd.append("style", currentStyle);
+    fd.append("ultraHdr", "1");
+    const resp = await fetch(apiUrl(isHdrStack ? "/api/enhance-hdr" : "/api/enhance"), { method: "POST", body: fd });
+    if (!resp.ok) throw new Error(await readServiceError(resp));
+    const uhdrBlob = await resp.blob();
+    const baseName = currentFile.name.replace(/\.[^.]+$/, "") || "picture";
+    const fileName = `${baseName}-ultra-hdr.jpg`;
+    const bridge = window.PictureStudioBridge;
+    if (bridge && typeof bridge.saveImage === "function") {
+      const dataUrl = await blobToDataUrl(uhdrBlob);
+      const saved = bridge.saveImage(dataUrl, fileName, "image/jpeg");
+      setProcessingStatus(saved ? `Saved ${fileName} to Gallery.` : "Couldn't save Ultra HDR photo.", saved ? 100 : null, !saved);
+    } else {
+      const url = URL.createObjectURL(uhdrBlob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = fileName;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      const gainMax = resp.headers.get("X-Gain-Map-Max");
+      setProcessingStatus(`Saved ${fileName} (Ultra HDR Gain Map${gainMax ? ` +${gainMax} EV` : ""}).`, 100);
+    }
+  } catch (err) {
+    setProcessingStatus(err?.message || "Could not export Ultra HDR JPEG.", null, true);
+  } finally {
+    dom.downloadUhdrBtn.disabled = false;
+    dom.downloadUhdrBtn.textContent = origText;
+  }
+});
+dom.autoDirectorToggle?.addEventListener("change", () => {
+  autoDirectorEnabled = Boolean(dom.autoDirectorToggle.checked);
+  localStorage.setItem("ps_auto_director", autoDirectorEnabled ? "1" : "0");
+});
 dom.downloadWebpLink?.addEventListener("click", (event) => {
   handleNativeDownload(event, currentEnhancedWebpBlob, dom.downloadWebpLink.download || "picture-enhanced.webp", "image/webp");
 });
@@ -515,11 +669,73 @@ dom.proApplyBtn?.addEventListener("click", () => {
   applyEnhancement({ scrollToResult: false });
 });
 
+dom.aiDirectorBtn?.addEventListener("click", async () => {
+  if (isProcessing || !currentFile || !hasBackendApi()) {
+    if (!hasBackendApi() && dom.directorNote) {
+      dom.directorNote.textContent = "AI Director requires an online backend connection.";
+      dom.directorNote.classList.add("is-error");
+      dom.directorNote.hidden = false;
+    }
+    return;
+  }
+  const runVersion = selectionVersion;
+  const origLabel = dom.aiDirectorBtn.textContent;
+  dom.aiDirectorBtn.disabled = true;
+  dom.aiDirectorBtn.textContent = "Directing…";
+  if (dom.directorNote) {
+    dom.directorNote.textContent = "Inspecting subject, lighting, haze, blacks, and detail…";
+    dom.directorNote.classList.remove("is-error");
+    dom.directorNote.hidden = false;
+  }
+
+  try {
+    const formData = new FormData();
+    formData.append("file", currentFile, currentFile.name);
+    const resp = await fetch(apiUrl("/api/direct"), { method: "POST", body: formData });
+    if (!resp.ok) {
+      throw new Error(await readServiceError(resp));
+    }
+    const recipe = await resp.json();
+    if (runVersion !== selectionVersion) return;
+
+    currentStyle = typeof recipe.style === "string" ? recipe.style : "auto";
+    currentAdjustments = {
+      clean: Number(recipe.adjustments?.clean) || 0,
+      sharpness: Number(recipe.adjustments?.sharpness) || 0,
+      shadows: Number(recipe.adjustments?.shadows) || 0,
+      vibrance: Number(recipe.adjustments?.vibrance) || 0,
+      dehaze: Number(recipe.adjustments?.dehaze) || 0,
+    };
+    syncStyleAndSliderUi();
+    if (dom.directorNote) {
+      const styleLbl = recipe.styleLabel || "Auto HDR";
+      dom.directorNote.textContent = `AI Director (${styleLbl}): ${recipe.reason || "Recipe applied."}`;
+      dom.directorNote.classList.remove("is-error");
+      dom.directorNote.hidden = false;
+    }
+    await applyEnhancement({ scrollToResult: false });
+  } catch (err) {
+    if (runVersion === selectionVersion && dom.directorNote) {
+      dom.directorNote.textContent = err?.message || "AI Director could not analyze this photo.";
+      dom.directorNote.classList.add("is-error");
+      dom.directorNote.hidden = false;
+    }
+  } finally {
+    dom.aiDirectorBtn.disabled = false;
+    dom.aiDirectorBtn.textContent = origLabel;
+  }
+});
+
 dom.proResetBtn?.addEventListener("click", () => {
   if (isProcessing || !currentFile) return;
   currentStyle = "auto";
   currentAdjustments = { clean: 0, sharpness: 0, shadows: 0, vibrance: 0, dehaze: 0 };
   syncStyleAndSliderUi();
+  if (dom.directorNote) {
+    dom.directorNote.hidden = true;
+    dom.directorNote.textContent = "";
+    dom.directorNote.classList.remove("is-error");
+  }
   applyEnhancement({ scrollToResult: false });
 });
 
@@ -599,12 +815,12 @@ dom.dropZone.addEventListener("keydown", (event) => {
 });
 
 dom.input.addEventListener("change", () => {
-  showImage(dom.input.files[0]);
+  handleFiles(dom.input.files);
   dom.input.value = "";
 });
 
 dom.cameraInput?.addEventListener("change", () => {
-  showImage(dom.cameraInput.files[0]);
+  handleFiles(dom.cameraInput.files);
   dom.cameraInput.value = "";
 });
 
@@ -618,14 +834,14 @@ dom.dropZone.addEventListener("dragleave", (event) => {
 dom.dropZone.addEventListener("drop", (event) => {
   event.preventDefault();
   dom.dropZone.classList.remove("is-dragging");
-  showImage(event.dataTransfer.files[0]);
+  handleFiles(event.dataTransfer.files);
 });
 
-// Allow dropping a new photo anywhere over the dom.preview stage too
+// Allow dropping a new photo (or 2-5 HDR brackets) anywhere over the dom.preview stage too
 dom.stageFrame.addEventListener("dragover", (event) => event.preventDefault());
 dom.stageFrame.addEventListener("drop", (event) => {
   event.preventDefault();
-  showImage(event.dataTransfer.files[0]);
+  handleFiles(event.dataTransfer.files);
 });
 
 window.addEventListener("beforeunload", () => {

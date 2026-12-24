@@ -53,7 +53,7 @@
     </nav>
   </header>
   <main class="shell" id="studio">
-    <input id="image-input" type="file" accept="image/*">
+    <input id="image-input" type="file" accept="image/*" multiple>
     <input id="camera-input" type="file" accept="image/*" capture="environment">
     <!-- Initial Editorial Split Hero -->
     <section class="hero-split" id="hero-split">
@@ -80,8 +80,8 @@
           <span>JPG</span><span class="meta-sep" aria-hidden="true">·</span>
           <span>PNG</span><span class="meta-sep" aria-hidden="true">·</span>
           <span>WebP</span><span class="meta-sep" aria-hidden="true">·</span>
-          <span>HEIC/AVIF</span><span class="meta-sep" aria-hidden="true">·</span>
-          <span>Camera or Gallery</span>
+          <span>HEIC/AVIF/TIFF</span><span class="meta-sep" aria-hidden="true">·</span>
+          <span>1 photo or 2–5 HDR brackets</span>
         </div>
         <p class="error-msg" id="error-message" role="alert" aria-live="polite"></p>
       </div>
@@ -159,7 +159,13 @@
           <button class="style-chip" type="button" data-style="portrait" aria-pressed="false">Rich Portrait</button>
           <button class="style-chip" type="button" data-style="night" aria-pressed="false">Night Clean</button>
           <button class="style-chip" type="button" data-style="vivid" aria-pressed="false">Vibrant Cinema</button>
+          <button class="style-chip style-chip-director" type="button" id="ai-director-btn">AI Director</button>
+          <label class="auto-director-toggle" for="auto-director-toggle" title="Automatically ask AI Director to tune each new photo on upload">
+            <input type="checkbox" id="auto-director-toggle">
+            <span>Auto-tune</span>
+          </label>
         </div>
+        <p class="director-note" id="director-note" role="status" aria-live="polite" hidden></p>
         <details class="pro-drawer" id="pro-drawer">
           <summary class="pro-drawer-toggle">Pro adjustments</summary>
           <div class="pro-drawer-body">
@@ -251,6 +257,10 @@
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m0 0 4-4m-4 4-4-4"></path><path d="M5 16v4h14v-4"></path></svg>
             Download JPEG (96%)
           </a>
+          <button class="btn btn-secondary btn-lg" id="download-uhdr" type="button" title="JPEG with embedded ISO 21496-1 / Adobe HDR Gain Map for glowing OLED highlights">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m0 0 4-4m-4 4-4-4"></path><path d="M5 16v4h14v-4"></path></svg>
+            Ultra HDR (.jpg)
+          </button>
           <a class="btn btn-secondary btn-lg" id="download-webp" href="#" download>
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m0 0 4-4m-4 4-4-4"></path><path d="M5 16v4h14v-4"></path></svg>
             WebP (95%)

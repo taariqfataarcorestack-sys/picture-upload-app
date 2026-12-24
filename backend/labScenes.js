@@ -44,9 +44,34 @@ const CANDIDATE_SCENES = [
     filePath: path.join(LAB_ASSETS_DIR, "bride-portrait.jpg"),
   },
   {
-    id: "wedding-selfie",
-    title: "Outdoor Wedding Selfie",
-    filePath: path.join(LAB_ASSETS_DIR, "wedding-selfie.jpg"),
+    id: "misty-mountains",
+    title: "Misty Alpine Ridges",
+    filePath: path.join(LAB_ASSETS_DIR, "misty-mountains.jpg"),
+  },
+  {
+    id: "candlelight-dinner",
+    title: "Candlelit Bistro (2200K)",
+    filePath: path.join(LAB_ASSETS_DIR, "candlelight-dinner.jpg"),
+  },
+  {
+    id: "snow-peak-noon",
+    title: "Midday Snow & Cobalt Sky",
+    filePath: path.join(LAB_ASSETS_DIR, "snow-peak-noon.jpg"),
+  },
+  {
+    id: "tropical-turquoise",
+    title: "Tropical Turquoise Cove",
+    filePath: path.join(LAB_ASSETS_DIR, "tropical-turquoise.jpg"),
+  },
+  {
+    id: "mixed-neon-market",
+    title: "Mixed Neon Night Market",
+    filePath: path.join(LAB_ASSETS_DIR, "mixed-neon-market.jpg"),
+  },
+  {
+    id: "autumn-forest-fog",
+    title: "Autumn Forest Sunbeams",
+    filePath: path.join(LAB_ASSETS_DIR, "autumn-forest-fog.jpg"),
   },
 ];
 

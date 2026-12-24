@@ -17,6 +17,8 @@ import {
   warmupModels,
 } from "./imageProcessor.js";
 import { LAB_SCENES, LAB_SCENE_BY_ID } from "./labScenes.js";
+import { analyzePhotoWithDirector, DirectorApiError, DirectorConfigError } from "./pipeline/director.js";
+import { fuseExposureBrackets } from "./pipeline/hdrMerge.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -29,6 +31,7 @@ const MAX_PROGRESS_RECORDS = 32;
 const REQUEST_ID_RE = /^[a-fA-F0-9]{32}$/;
 const LAB_PREVIEW_MAX_SIDE = 640;
 const LAB_THUMB_WIDTH = 160;
+const SERVER_BOOT_VERSION = Date.now().toString(36);
 
 const PROCESSING_STEPS = [
   { id: "exposure", label: "Scene diagnosis, ambient WB & Zero-DCE++" },
@@ -166,7 +169,15 @@ function buildEnhanceHeaders(result, requestId, cacheState = "MISS") {
     "X-Style-Label": result.styleLabel || "Auto HDR",
     "X-Upscale-Decision": result.upscaleDecision,
     "X-Auto-Summary": result.autoSummary,
+    "X-Ultra-HDR": result.ultraHdr?.isUltraHdr ? "true" : "false",
+    "X-Gain-Map-Max": result.ultraHdr?.gainMapMaxLog2 ? result.ultraHdr.gainMapMaxLog2.toFixed(2) : "0",
   };
+  if (result.exif?.summary) {
+    headers["X-Exif-Summary"] = result.exif.summary;
+  }
+  if (result.hdrFrames && result.hdrFrames > 1) {
+    headers["X-HDR-Frames"] = String(result.hdrFrames);
+  }
   if (result.metrics) {
     headers["X-Image-Metrics"] = JSON.stringify(result.metrics);
   }
@@ -299,6 +310,14 @@ const upload = multer({
   },
 });
 
+const uploadHdr = multer({
+  storage: multer.memoryStorage(),
+  limits: {
+    fileSize: MAX_UPLOAD_BYTES,
+    files: 5,
+  },
+});
+
 const app = express();
 app.disable("x-powered-by");
 
@@ -332,7 +351,11 @@ const FRONTEND_DIR = path.join(__dirname, "..", "frontend");
 const OPTICS_LAB_DIR = path.join(FRONTEND_DIR, "optics-lab");
 const ASSETS_DIR = path.join(FRONTEND_DIR, "assets");
 const AISTUDIO_ASSETS_DIR = path.join(__dirname, "..", "public", "assets", "aistudio");
-const staticOpts = { maxAge: "1h", etag: true };
+const staticOpts = {
+  maxAge: 0,
+  etag: true,
+  setHeaders: (res) => res.setHeader("Cache-Control", "no-cache"),
+};
 
 app.get("/", (_req, res) => {
   res.set("Cache-Control", "no-cache");
@@ -340,7 +363,7 @@ app.get("/", (_req, res) => {
 });
 
 app.get("/frontend.js", (_req, res) => {
-  res.type("text/javascript").set("Cache-Control", "public, max-age=3600").sendFile(path.join(FRONTEND_DIR, "frontend.js"));
+  res.type("text/javascript").set("Cache-Control", "no-cache").sendFile(path.join(FRONTEND_DIR, "frontend.js"));
 });
 
 app.use("/assets/aistudio", express.static(AISTUDIO_ASSETS_DIR, { maxAge: "1d", etag: true }));
@@ -378,6 +401,8 @@ app.get("/api/health", (_req, res) => {
     processing: "on-device",
     models: hasSceneModel() ? "bundled" : "heuristic-fallback",
     stack: getModelAvailability(),
+    director: Boolean((process.env.GEMINI_API_KEY || "").trim()),
+    version: SERVER_BOOT_VERSION,
     warmup: {
       running: warmupRunning,
       done: warmupDone,
@@ -444,7 +469,8 @@ app.get("/api/lab/scene/:sceneId", async (req, res) => {
     res.set({
       ...entry.headers,
       "X-Cache": hit ? "HIT" : "MISS",
-      "Cache-Control": force ? "no-store" : "public, max-age=3600",
+      "X-Pipeline-Boot": SERVER_BOOT_VERSION,
+      "Cache-Control": "no-store",
     });
     return res.send(wantPreview ? entry.previewBuf : entry.fullBuf);
   } catch (error) {
@@ -497,6 +523,9 @@ app.post("/api/enhance", (req, res) => {
     }
 
     let rawOptions = {};
+    if (req.body?.ultraHdr === "1" || req.body?.ultraHdr === "true") {
+      rawOptions.ultraHdr = true;
+    }
     if (typeof req.body?.style === "string" && req.body.style.length <= 32) {
       rawOptions.style = req.body.style;
     }
@@ -549,6 +578,110 @@ app.post("/api/enhance", (req, res) => {
       return res
         .status(500)
         .json({ detail: "The local service could not process this image." });
+    }
+  });
+});
+
+app.post("/api/enhance-hdr", (req, res) => {
+  const headerRequestId = req.header("X-Request-ID");
+  const requestId =
+    headerRequestId && REQUEST_ID_RE.test(headerRequestId)
+      ? headerRequestId.toLowerCase()
+      : crypto.randomBytes(16).toString("hex");
+
+  startProgressRecord(requestId);
+
+  uploadHdr.array("files", 5)(req, res, async (uploadErr) => {
+    if (uploadErr) {
+      updateProgress(requestId, { state: "failed" });
+      if (uploadErr.code === "LIMIT_FILE_SIZE") {
+        return res.status(413).json({ detail: "One of the bracketed photos exceeds 50 MB." });
+      }
+      return res.status(400).json({ detail: "Choose 2 to 5 supported image files." });
+    }
+
+    const files = Array.isArray(req.files) ? req.files : [];
+    if (files.length < 2) {
+      updateProgress(requestId, { state: "failed" });
+      return res.status(400).json({ detail: "Upload 2 to 5 exposure-bracketed photos to fuse HDR." });
+    }
+
+    let rawOptions = { ultraHdr: req.body?.ultraHdr !== "0" };
+    if (typeof req.body?.style === "string" && req.body.style.length <= 32) {
+      rawOptions.style = req.body.style;
+    }
+
+    try {
+      const result = await runInProcessingSlot(
+        async () => {
+          updateProgress(requestId, { state: "processing", stage: "exposure", status: "running", percent: 15 });
+          const fused = await fuseExposureBrackets(files.map((f) => f.buffer));
+          const enhanced = await enhanceImage(
+            fused.buffer,
+            requestId,
+            (stage, status, percent = null) => {
+              updateProgress(requestId, { stage, status, percent });
+            },
+            rawOptions,
+          );
+          enhanced.hdrFrames = fused.frameCount;
+          enhanced.autoSummary = `HDR ${fused.frameCount}-frame fusion | ${enhanced.autoSummary}`;
+          return enhanced;
+        },
+        { isBackground: false },
+      );
+
+      updateProgress(requestId, { state: "completed" });
+      res.set({
+        ...buildEnhanceHeaders(result, requestId, "MISS"),
+        "Cache-Control": "no-store",
+      });
+      return res.send(result.data);
+    } catch (error) {
+      updateProgress(requestId, { state: "failed" });
+      if (error instanceof UnsupportedImageError) {
+        return res.status(415).json({ detail: error.message });
+      }
+      if (error instanceof ImageTooLargeError) {
+        return res.status(413).json({ detail: error.message });
+      }
+      console.error(`[${requestId}] HDR fusion failure:`, error);
+      return res.status(500).json({ detail: "Could not fuse these bracketed exposures." });
+    }
+  });
+});
+
+app.post("/api/direct", (req, res) => {
+  upload.single("file")(req, res, async (uploadErr) => {
+    if (uploadErr) {
+      if (uploadErr.code === "LIMIT_FILE_SIZE") {
+        return res
+          .status(413)
+          .json({ detail: "The image is too large. Choose a file under 50 MB." });
+      }
+      return res.status(400).json({ detail: "Choose a supported image file." });
+    }
+
+    const file = req.file;
+    if (!file || !file.buffer || file.buffer.length === 0) {
+      return res.status(400).json({ detail: "Choose a supported image file." });
+    }
+    if (file.mimetype && !file.mimetype.toLowerCase().startsWith("image/")) {
+      return res.status(415).json({ detail: "Choose a supported image file." });
+    }
+
+    try {
+      const recipe = await analyzePhotoWithDirector(file.buffer);
+      return res.set("Cache-Control", "no-store").json(recipe);
+    } catch (error) {
+      if (error instanceof DirectorConfigError) {
+        return res.status(503).json({ detail: error.message });
+      }
+      if (error instanceof DirectorApiError) {
+        return res.status(error.status).json({ detail: error.message });
+      }
+      console.error("[director] Unexpected failure:", error);
+      return res.status(500).json({ detail: "AI Director could not analyze this photo." });
     }
   });
 });

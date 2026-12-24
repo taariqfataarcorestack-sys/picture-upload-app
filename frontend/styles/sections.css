@@ -288,6 +288,40 @@
       color: var(--amber);
     }
 
+    .style-chip-director {
+      border-color: rgba(232, 184, 75, 0.42);
+      color: var(--amber);
+      background: rgba(232, 184, 75, 0.08);
+    }
+
+    .style-chip-director:hover:not(:disabled) {
+      background: rgba(232, 184, 75, 0.16);
+      border-color: rgba(232, 184, 75, 0.72);
+      color: var(--ink);
+    }
+
+    .style-chip-director:disabled {
+      opacity: 0.65;
+      cursor: progress;
+    }
+
+    .director-note {
+      margin: 0;
+      padding: 9px 14px;
+      border-radius: var(--radius-sm);
+      border: 1px solid rgba(232, 184, 75, 0.25);
+      background: rgba(232, 184, 75, 0.06);
+      color: var(--ink-muted);
+      font-size: 0.82rem;
+      line-height: 1.45;
+    }
+
+    .director-note.is-error {
+      border-color: rgba(220, 96, 84, 0.42);
+      background: rgba(220, 96, 84, 0.08);
+      color: #F4B3AB;
+    }
+
     .pro-drawer {
       border: 1px solid var(--line);
       border-radius: var(--radius-md);
@@ -468,6 +502,34 @@
 
     .analysis-chip-delta.is-good { color: var(--emerald); }
     .analysis-chip-delta.is-warn { color: var(--amber); }
+
+    .auto-director-toggle {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 6px 12px;
+      border-radius: 999px;
+      border: 1px solid var(--line-strong);
+      background: rgba(255, 255, 255, 0.03);
+      color: var(--ink-muted);
+      font-size: 0.78rem;
+      font-weight: 500;
+      cursor: pointer;
+      user-select: none;
+      transition: border-color 180ms ease, color 180ms ease, background 180ms ease;
+    }
+
+    .auto-director-toggle:has(input:checked) {
+      border-color: var(--amber);
+      color: var(--amber);
+      background: rgba(232, 184, 75, 0.12);
+    }
+
+    .auto-director-toggle input {
+      accent-color: var(--amber);
+      margin: 0;
+      cursor: pointer;
+    }
 
     @media (max-width: 780px) {
       .analysis-panel {

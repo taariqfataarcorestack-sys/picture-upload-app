@@ -68,36 +68,36 @@ export function applyLocalLaplacianToneMap(
   // Strong lift strictly reserved for genuinely underexposed / night scenes.
   const isPortraitHDR = isBacklit || scene.sceneProfile === "backlit_portrait";
   const baseShadowEV = isNight
-    ? scene.lowLightNeed * 1.12 + 0.16
+    ? scene.lowLightNeed * 0.88 + 0.12
     : scene.lowLightNeed > 0.15
-      ? scene.lowLightNeed * 0.95 + (scene.dynamicRange > 160 ? 0.16 : 0.10)
+      ? scene.lowLightNeed * 1.02 + (scene.dynamicRange > 160 ? 0.30 : 0.22)
       : isPortraitHDR
-        ? (sceneStats?.faceTrulyDark ? 0.18 : 0.08)
+        ? (sceneStats?.faceTrulyDark ? 0.34 : 0.24)
         : scene.dynamicRange > 160
-          ? 0.16
-          : 0.08;
+          ? 0.38
+          : 0.22;
   const shadowLiftEV = clamp(
     (baseShadowEV + styleShadowDelta + userShadows * 0.78) * Math.min(1.05, strength),
     0.0,
-    1.38,
+    1.45,
   );
 
   const globalLiftEV =
     scene.lowLightNeed > 0.18
-      ? clamp((scene.lowLightNeed - 0.14) * (isNight ? 0.54 : 0.65), 0, 0.50)
+      ? clamp((scene.lowLightNeed - 0.14) * (isNight ? 0.36 : 0.65), 0, isNight ? 0.34 : 0.50)
       : 0;
 
   const blackFloor = isFlatHazy && scene.p02 > 22 ? clamp((scene.p02 / 255) * 0.18, 0, 0.012) : 0;
 
-  const knee = isHighKey ? 0.78 : isPortraitHDR ? 0.66 : scene.clippedPct > 0.03 ? 0.68 : 0.74;
+  const knee = isHighKey ? 0.78 : isPortraitHDR ? 0.64 : scene.clippedPct > 0.03 ? 0.68 : 0.74;
   const shoulderStrength = clamp(
-    (isPortraitHDR ? 0.16 : 0.08) + scene.clippedPct * 0.85 + scene.neonPct * 1.4,
+    (isPortraitHDR ? 0.20 : 0.08) + scene.clippedPct * 0.85 + scene.neonPct * 1.4,
     0.08,
-    isHighKey ? 0.16 : 0.34,
+    isHighKey ? 0.16 : 0.36,
   );
 
-  const macroClarity = clamp((isFlatHazy ? 0.22 : 0.17) * styleClarityMult * Math.min(1.0, strength), 0.06, 0.30);
-  const microClarity = clamp((isFlatHazy ? 0.20 : 0.18) * styleClarityMult * Math.min(1.0, strength), 0.06, 0.28);
+  const macroClarity = clamp((isFlatHazy ? 0.24 : 0.22) * styleClarityMult * Math.min(1.0, strength), 0.06, 0.36);
+  const microClarity = clamp((isFlatHazy ? 0.24 : 0.23) * styleClarityMult * Math.min(1.0, strength), 0.06, 0.35);
 
   for (let i = 0; i < pixelCount; i++) {
     const idx = i * 3;
@@ -107,13 +107,13 @@ export function applyLocalLaplacianToneMap(
     const bMacro = Math.max(macroBase[i], 0.0012);
     const bMicro = Math.max(microBase[i], 0.0012);
 
-    // Anchor true blacks (black shirts, dark linen, night sky) so shadows stay velvety, never milky cyan-gray
+    // Anchor ONLY true near-blacks (sRGB ~0-16) so dark trees, leaves, and hair curls stay open and readable
     const deepBlackGuard = isNight
-      ? smoothstep(0.0025, 0.024, bMacro)
-      : smoothstep(0.009, 0.052, bMacro);
-    const shadowMask = Math.pow(1 - clamp01(bMacro / (isNight ? 0.48 : 0.34)), 1.85) * deepBlackGuard;
+      ? smoothstep(0.005, 0.040, bMacro)
+      : smoothstep(0.0028, 0.020, bMacro);
+    const shadowMask = Math.pow(1 - clamp01(bMacro / (isNight ? 0.42 : 0.48)), isNight ? 1.90 : 1.55) * deepBlackGuard;
 
-    let mapped = bMacro * Math.pow(2, globalLiftEV * deepBlackGuard + shadowLiftEV * 0.72 * shadowMask);
+    let mapped = bMacro * Math.pow(2, globalLiftEV * deepBlackGuard + shadowLiftEV * (isNight ? 0.70 : 0.86) * shadowMask);
 
     // NO hard personMask EV step (prevents glowing shoulder halos & milky lifted jackets!).
     // Only apply gentle recovery when actual detected face/skin is truly dark.
@@ -124,7 +124,7 @@ export function applyLocalLaplacianToneMap(
     }
     if (skyMask && (isBacklit || scene.clippedPct > 0.01)) {
       const s = clamp01(skyMask[i]);
-      const skyPullEV = (isBacklit ? -0.18 : -0.12) * s * smoothstep(0.50, 0.94, bMacro);
+      const skyPullEV = (isBacklit ? -0.26 : -0.14) * s * smoothstep(0.46, 0.92, bMacro);
       mapped *= Math.pow(2, skyPullEV);
     }
 
@@ -133,22 +133,22 @@ export function applyLocalLaplacianToneMap(
     }
 
     const personAmt = personMask ? clamp01(personMask[i]) : 0;
-    const microWeight = 1 - personAmt * 0.34;
+    const microWeight = 1 - personAmt * 0.16;
     const macroBaseRatio = bMicro / bMacro;
     const microBaseRatio = origL / bMicro;
-    const noiseGate = 0.024 + clamp(scene.noiseLevel * 0.011, 0, 0.085);
-    const microEnergy = smoothstep(noiseGate, noiseGate * 3.0, Math.abs(microBaseRatio - 1));
-    const macroEnergy = smoothstep(noiseGate * 0.8, noiseGate * 2.5, Math.abs(macroBaseRatio - 1));
-    const shadowNoiseDamp = 0.55 + 0.45 * smoothstep(0.015, 0.14, bMacro);
+    const noiseGate = 0.020 + clamp(scene.noiseLevel * 0.009, 0, 0.072);
+    const microEnergy = smoothstep(noiseGate, noiseGate * 2.6, Math.abs(microBaseRatio - 1));
+    const macroEnergy = smoothstep(noiseGate * 0.7, noiseGate * 2.2, Math.abs(macroBaseRatio - 1));
+    const shadowNoiseDamp = (isNight ? 0.55 : 0.74) + (isNight ? 0.45 : 0.26) * smoothstep(0.012, 0.12, bMacro);
     const macroBoost = clamp(
-      Math.pow(clamp(macroBaseRatio, 0.45, 2.2), macroClarity * macroEnergy * (1 - personAmt * 0.26) * (isNight ? shadowNoiseDamp : 1)),
-      isNight ? 0.92 : 0.88,
-      isNight ? 1.11 : 1.15,
+      Math.pow(clamp(macroBaseRatio, 0.45, 2.2), macroClarity * macroEnergy * (1 - personAmt * 0.14) * (isNight ? shadowNoiseDamp : 1)),
+      isNight ? 0.92 : 0.90,
+      isNight ? 1.12 : 1.19,
     );
     const microBoost = clamp(
       Math.pow(clamp(microBaseRatio, 0.45, 2.2), microClarity * microEnergy * microWeight * shadowNoiseDamp),
-      isNight ? 0.93 : 0.88,
-      isNight ? 1.10 : 1.15,
+      isNight ? 0.93 : 0.90,
+      isNight ? 1.11 : 1.19,
     );
 
     let newL = mapped * macroBaseRatio * macroBoost * microBaseRatio * microBoost;
@@ -156,8 +156,8 @@ export function applyLocalLaplacianToneMap(
 
     const edgeDiff = Math.abs(origL - bMacro);
     const haloGuard = isNight ? 1 - smoothstep(0.08, 0.34, edgeDiff) * 0.24 : 1.0;
-    const maxRatio = (isNight ? 2.02 : 2.35) * haloGuard + (1 - haloGuard) * 1.15;
-    const ratio = clamp(newL / origL, isNight ? 0.78 : 0.74, maxRatio);
+    const maxRatio = (isNight ? 2.02 : 2.55) * haloGuard + (1 - haloGuard) * 1.15;
+    const ratio = clamp(newL / origL, isNight ? 0.80 : 0.84, maxRatio);
     let outR = linR[i] * ratio;
     let outG = linG[i] * ratio;
     let outB = linB[i] * ratio;

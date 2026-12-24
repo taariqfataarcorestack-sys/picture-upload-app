@@ -82,8 +82,8 @@ export function applyDehazeAndDefringe(rgbFloat, width, height, scene, options =
     }
     const meanDark = darkSum / Math.max(1, sampleTotal);
     const darkAnchorPct = darkLowCount / Math.max(1, sampleTotal);
-    if (isHazyCandidate && meanDark > 0.14 && darkAnchorPct < 0.08) {
-      autoHazeStrength = clamp((meanDark - 0.12) * 1.35, 0, 0.36);
+    if (isHazyCandidate && meanDark > 0.17 && darkAnchorPct < 0.06) {
+      autoHazeStrength = clamp((meanDark - 0.15) * 1.15, 0, 0.22);
     }
   }
 

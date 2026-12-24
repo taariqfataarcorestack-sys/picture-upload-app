@@ -16,6 +16,8 @@ import { buildSceneAndSkinMasks } from "./pipeline/masks.js";
 import { computeTargetDimensions, runDetailRestoreStage, runOpticalSuperRes } from "./pipeline/detail.js";
 import { finishLabAndDither } from "./pipeline/finish.js";
 import { normalizeEnhanceOptions, applyDehazeAndDefringe, computeImageMetrics } from "./pipeline/dehaze.js";
+import { parseExifProfile } from "./pipeline/exif.js";
+import { encodeUltraHdrJpeg } from "./pipeline/gainMap.js";
 
 export {
   MAX_IMAGE_PIXELS,
@@ -104,7 +106,8 @@ async function decodeUploadedImage(imageBytes) {
     origRgb[d + 2] = rawData[s + 2];
     alpha[i] = rawData[s + 3];
   }
-  return { origRgb, alpha, width, height, pixelCount };
+  const exif = parseExifProfile(metadata.exif);
+  return { origRgb, alpha, width, height, pixelCount, exif };
 }
 
 /**
@@ -115,9 +118,11 @@ export async function enhanceImage(imageBytes, requestId = "unknown", progressCa
     if (progressCallback) progressCallback(stage, status, percent);
   };
   const options = normalizeEnhanceOptions(rawOptions || {});
+  const wantUltraHdr = Boolean(rawOptions?.ultraHdr);
 
-  const { origRgb, alpha, width, height, pixelCount } = await decodeUploadedImage(imageBytes);
+  const { origRgb, alpha, width, height, pixelCount, exif } = await decodeUploadedImage(imageBytes);
   const scene = analyzeScene(origRgb, width, height);
+  scene.exif = exif;
   const strength = scene.autoStrength;
   const { targetW, targetH } = computeTargetDimensions(width, height, scene.autoOutputScale);
   const workingFloat = new Float32Array(pixelCount * 3);
@@ -137,7 +142,7 @@ export async function enhanceImage(imageBytes, requestId = "unknown", progressCa
 
   notify("masks", "running", 0);
   await yieldEventLoop();
-  let { skyMask, personMask, skinMask, foliageMask, skinColorMask, sceneStats } =
+  let { skyMask, personMask, skinMask, hairMask, eyeBrowMask, foliageMask, skinColorMask, sceneStats } =
     await buildSceneAndSkinMasks(cleanFloat, width, height, requestId);
   if (sceneStats.isBacklitPortrait) {
     scene.sceneProfile = "backlit_portrait";
@@ -213,6 +218,8 @@ export async function enhanceImage(imageBytes, requestId = "unknown", progressCa
     skyMask = upscaleMaskNearest(skyMask, width, height, outWidth, outHeight);
     personMask = upscaleMaskNearest(personMask, width, height, outWidth, outHeight);
     skinMask = upscaleMaskNearest(skinMask, width, height, outWidth, outHeight);
+    hairMask = upscaleMaskNearest(hairMask, width, height, outWidth, outHeight);
+    eyeBrowMask = upscaleMaskNearest(eyeBrowMask, width, height, outWidth, outHeight);
     foliageMask = upscaleMaskNearest(foliageMask, width, height, outWidth, outHeight);
     skinColorMask = upscaleMaskNearest(skinColorMask, width, height, outWidth, outHeight);
     outAlpha = upscaleAlphaNearest(alpha, width, height, outWidth, outHeight);
@@ -220,12 +227,13 @@ export async function enhanceImage(imageBytes, requestId = "unknown", progressCa
   notify("detail", "done", 100);
   await yieldEventLoop();
 
-  // Stage 6: OkLab/AgX roll-off, cinema color science, dual-freq sharpening & 4:4:4 JPEG
+  // Stage 6: OkLab/AgX roll-off, cinema color science, dual-freq wavelet sharpening & 4:4:4 JPEG
   notify("finish", "running", 0);
   await yieldEventLoop();
   const enhancedRgba = finishLabAndDither(
     finalFloat, outAlpha, skyMask, personMask, skinMask, foliageMask, skinColorMask,
     outWidth, outHeight, scene, strength, detailBoostApplied, options,
+    { hairMask, eyeBrowMask },
   );
   notify("finish", "done", 100);
 
@@ -269,22 +277,35 @@ export async function enhanceImage(imageBytes, requestId = "unknown", progressCa
 
   const metrics = computeImageMetrics(origRgb, compareRgb, width, height);
 
-  const jpegBuffer = await sharp(whiteCompositedRgb, {
+  const baseJpegBuffer = await sharp(whiteCompositedRgb, {
     raw: { width: outWidth, height: outHeight, channels: 3 },
   })
     .jpeg({ quality: 96, chromaSubsampling: "4:4:4", optimizeCoding: true })
     .toBuffer();
 
+  let jpegBuffer = baseJpegBuffer;
+  let ultraHdrInfo = { isUltraHdr: false, gainMapMaxLog2: 0 };
+  if (wantUltraHdr) {
+    try {
+      const uhdr = await encodeUltraHdrJpeg(baseJpegBuffer, whiteCompositedRgb, outWidth, outHeight, scene);
+      jpegBuffer = uhdr.buffer;
+      ultraHdrInfo = { isUltraHdr: uhdr.isUltraHdr, gainMapMaxLog2: uhdr.gainMapMaxLog2 };
+    } catch (err) {
+      console.warn(`[${requestId}] Ultra HDR gain map fallback:`, err?.message || err);
+    }
+  }
+
   const summaryParts = [
     scene.profileLabel,
     options.style !== "auto" ? options.styleLabel : scene.ambientWarmthPreserved ? "Ambient WB kept" : "Neutral WB",
-    dehazeInfo.dehazeApplied ? "Dehaze + Guided LTM + PSF" : "Guided LTM + PSF + AgX",
+    dehazeInfo.dehazeApplied ? "Dehaze + Wavelet LTM + PSF" : "Wavelet LTM + PSF + AgX",
     scene.autoOutputScale !== "1x" && detailBoostApplied
       ? "Auto 2x restored"
       : detailBoostApplied
         ? "Detail restored"
         : "Native optical",
   ];
+  if (ultraHdrInfo.isUltraHdr) summaryParts.push("Ultra HDR");
 
   return {
     data: jpegBuffer,
@@ -305,6 +326,8 @@ export async function enhanceImage(imageBytes, requestId = "unknown", progressCa
     defringedPixels: dehazeInfo.defringedPixels,
     upscaleDecision: scene.upscaleDecision,
     autoSummary: summaryParts.join(" | "),
+    exif,
+    ultraHdr: ultraHdrInfo,
     metrics,
   };
 }

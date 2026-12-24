@@ -22,7 +22,7 @@ export const RETINEX_MODEL_PATH = path.join(MODEL_DIR, "retinexformer.onnx");
 export const SCENE_MODEL_PATH = path.join(MODEL_DIR, "segformer_ade20k_quantized.onnx");
 export const DETAIL_MODEL_PATH = path.join(MODEL_DIR, "realesr-general-x4v3.onnx");
 
-export const SUPPORTED_FORMATS = new Set(["jpeg", "png", "gif", "webp", "avif", "heif"]);
+export const SUPPORTED_FORMATS = new Set(["jpeg", "png", "gif", "webp", "avif", "heif", "tiff", "tif"]);
 export const BAYER_8X8 = new Float32Array([
   0, 48, 12, 60, 3, 51, 15, 63,
   32, 16, 44, 28, 35, 19, 47, 31,

@@ -81,24 +81,26 @@ export function buildHistogramSvg(stockMetrics, rightMetrics) {
 }
 
 function bufToPooledCanvas(slot, buf, w, h) {
+  if (!buf || !w || !h || buf.length !== w * h * 4) return null;
   const off = getPooledCanvas(slot, w, h);
   off.getContext("2d").putImageData(new ImageData(buf, w, h), 0, 0);
   return off;
 }
 
-function drawCanvasFrame(canvas, slot, buf, w, h) {
+function drawCanvasFrame(canvas, slot, buf, bw, bh, outW = bw, outH = bh) {
   if (!canvas || !buf) return;
-  if (canvas.width !== w) canvas.width = w;
-  if (canvas.height !== h) canvas.height = h;
+  if (canvas.width !== outW) canvas.width = outW;
+  if (canvas.height !== outH) canvas.height = outH;
+  const off = bufToPooledCanvas(slot, buf, bw, bh);
+  if (!off) return;
   const ctx = canvas.getContext("2d");
-  const off = bufToPooledCanvas(slot, buf, w, h);
-  ctx.clearRect(0, 0, w, h);
+  ctx.clearRect(0, 0, outW, outH);
   if (state.zoom200) {
-    const sw = Math.round(w / 2);
-    const sh = Math.round(h / 2);
-    ctx.drawImage(off, Math.round((w - sw) / 2), Math.round((h - sh) / 2), sw, sh, 0, 0, w, h);
+    const sw = Math.round(bw / 2);
+    const sh = Math.round(bh / 2);
+    ctx.drawImage(off, Math.round((bw - sw) / 2), Math.round((bh - sh) / 2), sw, sh, 0, 0, outW, outH);
   } else {
-    ctx.drawImage(off, 0, 0);
+    ctx.drawImage(off, 0, 0, bw, bh, 0, 0, outW, outH);
   }
 }
 
@@ -107,13 +109,23 @@ export function drawSplitComposite() {
   const w = state.labWidth;
   const h = state.labHeight;
   if (!w || !h || !state.labSrcBuf || !state.labStockBuf) return;
-  const rightBuf = getRightBuffer(scene.src);
+
+  const origBuf = state.zebraOverlay ? applyZebra(state.labSrcBuf, w, h) : state.labSrcBuf;
+  const engineEntry = state.labRightSource === "engine" ? getEngineEntry(scene.src) : null;
+  const rawRightBuf = getRightBuffer(scene.src);
+  const validRight =
+    rawRightBuf &&
+    (engineEntry
+      ? rawRightBuf.length === engineEntry.width * engineEntry.height * 4
+      : rawRightBuf.length === w * h * 4);
+  const rightBuf = validRight ? rawRightBuf : origBuf;
+  const rw = validRight && engineEntry ? engineEntry.width : w;
+  const rh = validRight && engineEntry ? engineEntry.height : h;
 
   if (state.labLayout === "3up") {
-    const origBuf = state.zebraOverlay ? applyZebra(state.labSrcBuf, w, h) : state.labSrcBuf;
-    drawCanvasFrame(document.getElementById("lab-canvas-orig"), "orig", origBuf, w, h);
-    drawCanvasFrame(document.getElementById("lab-canvas-stock"), "stock", state.labStockBuf, w, h);
-    drawCanvasFrame(document.getElementById("lab-canvas-right"), "right", rightBuf || state.labStockBuf, w, h);
+    drawCanvasFrame(document.getElementById("lab-canvas-orig"), "orig", origBuf, w, h, w, h);
+    drawCanvasFrame(document.getElementById("lab-canvas-stock"), "stock", state.labStockBuf, w, h, w, h);
+    drawCanvasFrame(document.getElementById("lab-canvas-right"), "right", rightBuf, rw, rh, w, h);
     return;
   }
 
@@ -124,7 +136,8 @@ export function drawSplitComposite() {
   if (canvas.height !== h) canvas.height = h;
 
   const offStock = bufToPooledCanvas("stock", state.labStockBuf, w, h);
-  const offRight = bufToPooledCanvas("right", rightBuf || state.labStockBuf, w, h);
+  const offRight = bufToPooledCanvas("right", rightBuf, rw, rh) || offStock;
+  if (!offStock || !offRight) return;
   const splitX = Math.round((state.splitPct / 100) * w);
 
   ctx.clearRect(0, 0, w, h);
@@ -133,6 +146,10 @@ export function drawSplitComposite() {
     const sh = Math.round(h / 2);
     const sx = Math.round((w - sw) / 2);
     const sy = Math.round((h - sh) / 2);
+    const rsw = Math.round(rw / 2);
+    const rsh = Math.round(rh / 2);
+    const rsx = Math.round((rw - rsw) / 2);
+    const rsy = Math.round((rh - rsh) / 2);
     ctx.save();
     ctx.beginPath();
     ctx.rect(0, 0, splitX, h);
@@ -143,15 +160,15 @@ export function drawSplitComposite() {
     ctx.beginPath();
     ctx.rect(splitX, 0, w - splitX, h);
     ctx.clip();
-    ctx.drawImage(offRight, sx, sy, sw, sh, 0, 0, w, h);
+    ctx.drawImage(offRight, rsx, rsy, rsw, rsh, 0, 0, w, h);
     ctx.restore();
   } else {
-    ctx.drawImage(offStock, 0, 0);
+    ctx.drawImage(offStock, 0, 0, w, h, 0, 0, w, h);
     ctx.save();
     ctx.beginPath();
     ctx.rect(splitX, 0, w - splitX, h);
     ctx.clip();
-    ctx.drawImage(offRight, 0, 0);
+    ctx.drawImage(offRight, 0, 0, rw, rh, 0, 0, w, h);
     ctx.restore();
   }
 
@@ -178,8 +195,10 @@ export function buildEngineBannerHtml(scene) {
   if (!entry) return "";
   const m = entry.meta;
   const cacheTag = m.cacheHit ? "Cached" : "Fresh";
+  const detailTag = m.upscaleDecision ? ` · ${m.upscaleDecision}` : "";
+  const pctTag = m.changedPct ? ` · ${m.changedPct}% refined` : "";
   return `<div class="engine-bar">
-    <span><strong>Picture Studio (${cacheTag}):</strong> ${esc(m.summary)} · <span class="mono">${esc(m.outputWidth)}×${esc(m.outputHeight)} px · Δ ${esc(m.meanShift)}/255 · ${esc(m.elapsedMs)} ms</span></span>
+    <span><strong>Picture Studio (${cacheTag}):</strong> ${esc(m.summary)}${esc(detailTag)} · <span class="mono">${esc(m.outputWidth)}×${esc(m.outputHeight)} px · Δ ${esc(m.meanShift)}/255${esc(pctTag)} · ${esc(m.elapsedMs)} ms</span></span>
     <button type="button" class="btn btn-ghost btn-sm" id="lab-engine-retry">Re-run</button>
   </div>`;
 }

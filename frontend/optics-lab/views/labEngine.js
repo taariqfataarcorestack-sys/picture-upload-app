@@ -146,7 +146,7 @@ export async function ensureEngineProcessed(
       try {
         if (isSampleScene) {
           const url = apiUrl(`/api/lab/scene/${encodeURIComponent(scene.id)}?preview=1${force ? "&force=1" : ""}`);
-          enhanceRes = await fetch(url, { cache: force ? "no-store" : "default" });
+          enhanceRes = await fetch(url, { cache: "no-store" });
         } else {
           const imgRes = await fetch(scene.src, { signal: controller?.signal });
           if (!imgRes.ok) throw new Error("Failed to read sample image.");

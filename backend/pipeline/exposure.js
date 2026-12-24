@@ -58,7 +58,8 @@ export async function denoiseChromaFirst(rgbFloat, width, height, scene, notify,
   const style = options?.style || "auto";
   const userClean = (options?.adjustments?.clean || 0) / 100;
   const styleCleanMult = style === "night" ? 1.24 : style === "portrait" ? 1.12 : style === "crisp" ? 0.85 : 1.0;
-  const cleanScale = clamp(styleCleanMult * (1 + userClean * 0.72), 0.15, 1.85);
+  const exifDenoiseBias = scene?.exif?.denoiseBias || 1.0;
+  const cleanScale = clamp(styleCleanMult * exifDenoiseBias * (1 + userClean * 0.72), 0.15, 1.95);
 
   const startsY = tileStarts(height);
   const startsX = tileStarts(width);
@@ -76,9 +77,9 @@ export async function denoiseChromaFirst(rgbFloat, width, height, scene, notify,
 
   // Edge-preserving bilateral luma denoise: cleans grain & JPEG blocks in flat skies,
   // skin, and lifted night shadows while strictly locking sharp textures and edges.
-  const lSigma = clamp((1.75 + scene.noiseLevel * 0.68) * (0.65 + 0.35 * cleanScale), 1.3, 6.8);
+  const lSigma = clamp((1.35 + scene.noiseLevel * 0.50) * (0.65 + 0.35 * cleanScale), 1.1, 5.4);
   const lDenom = 2 * lSigma * lSigma;
-  const lumaBaseBlend = clamp((0.18 + scene.noiseLevel * 0.072) * cleanScale, 0.08, 0.78);
+  const lumaBaseBlend = clamp((0.08 + scene.noiseLevel * 0.045) * cleanScale, 0.05, 0.62);
 
   let tileNumber = 0;
   for (const sy of startsY) {
@@ -145,7 +146,7 @@ export async function denoiseChromaFirst(rgbFloat, width, height, scene, notify,
           addNeighbor((yPrev * width + xNext) * 3, 0.45, true);
           addNeighbor((yNext * width + xPrev) * 3, 0.45, true);
           addNeighbor((yNext * width + xNext) * 3, 0.45, true);
-          if (scene.noiseLevel > 2.2 || cL < 38 || userClean > 0.25) {
+          if (scene.noiseLevel > 4.2 || cL < 18 || userClean > 0.25) {
             addNeighbor((yPrev2 * width + x) * 3, 0.28, false);
             addNeighbor((yNext2 * width + x) * 3, 0.28, false);
             addNeighbor((y * width + xPrev2) * 3, 0.28, false);
@@ -171,19 +172,19 @@ export async function denoiseChromaFirst(rgbFloat, width, height, scene, notify,
   }
 
   // Tight variance thresholds: protect crisp freckles, fur, hair & stone while deeply cleaning flat noise
-  const texLo = clamp(1.65 + scene.noiseLevel * 0.45, 1.65, 5.2);
-  const texHi = texLo * 2.15;
+  const texLo = clamp(0.88 + scene.noiseLevel * 0.22, 0.88, 3.2);
+  const texHi = texLo * 1.95;
 
   for (let i = 0; i < pixelCount; i++) {
     const w = wSum[i] > 0 ? wSum[i] : 1;
     const idx = i * 3;
     const shadowBoost = 1 + 0.42 * (1 - smoothstep(10, 48, lab[idx]));
     const cb = clamp(chromaBlend * shadowBoost, 0.14, 0.90);
-    const lb = clamp(lumaBaseBlend * (1 + 0.36 * (1 - smoothstep(14, 52, lab[idx]))), 0.08, 0.84);
+    const lb = clamp(lumaBaseBlend * (1 + 0.32 * (1 - smoothstep(12, 36, lab[idx]))), 0.05, 0.68);
     const cleanL = accL[i] / w;
     const stdL = localStd[i] / w;
-    const edgeProtect = 1 - smoothstep(lSigma * 0.45, lSigma * 1.25, Math.abs(cleanL - lab[idx]));
-    const textureProtect = 1 - smoothstep(texLo, texHi, stdL) * 0.88;
+    const edgeProtect = 1 - smoothstep(lSigma * 0.40, lSigma * 1.15, Math.abs(cleanL - lab[idx]));
+    const textureProtect = 1 - smoothstep(texLo, texHi, stdL) * 0.95;
     const lMix = lb * edgeProtect * textureProtect;
     lab[idx] = lab[idx] * (1 - lMix) + cleanL * lMix;
     lab[idx + 1] = lab[idx + 1] * (1 - cb) + (accA[i] / w) * cb;

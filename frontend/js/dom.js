@@ -38,11 +38,15 @@ export const afterImage = document.querySelector("#after-image");
 export const finalEnhancedImage = document.querySelector("#final-enhanced-image");
 export const inspectFullBtn = document.querySelector("#inspect-full-btn");
 export const downloadJpegLink = document.querySelector("#download-jpeg");
+export const downloadUhdrBtn = document.querySelector("#download-uhdr");
 export const downloadWebpLink = document.querySelector("#download-webp");
 export const downloadPngLink = document.querySelector("#download-png");
 export const copyImageBtn = document.querySelector("#copy-image-btn");
 export const downloadCardBtn = document.querySelector("#download-card-btn");
-export const styleChips = [...document.querySelectorAll(".style-chip")];
+export const styleChips = [...document.querySelectorAll(".style-chip[data-style]")];
+export const aiDirectorBtn = document.querySelector("#ai-director-btn");
+export const autoDirectorToggle = document.querySelector("#auto-director-toggle");
+export const directorNote = document.querySelector("#director-note");
 export const proDrawer = document.querySelector("#pro-drawer");
 export const proApplyBtn = document.querySelector("#pro-apply-btn");
 export const proResetBtn = document.querySelector("#pro-reset-btn");
@@ -82,6 +86,7 @@ export const supportedTypes = new Set([
   "image/avif",
   "image/heic",
   "image/heif",
+  "image/tiff",
 ]);
-export const supportedExtRe = /\.(jpe?g|png|gif|webp|avif|heic|heif)$/i;
+export const supportedExtRe = /\.(jpe?g|png|gif|webp|avif|heic|heif|tiff?)$/i;
 export const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
