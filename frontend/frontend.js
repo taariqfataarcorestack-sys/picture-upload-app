@@ -1,9 +1,17 @@
 import * as dom from "./js/dom.js";
 import { createPngBlob, readServiceError } from "./js/export.js";
+import { enhanceImageLocally } from "./js/localEngine.js";
+import { apiUrl, hasBackendApi, isNativeApp } from "./js/runtime.js";
 import {
   createRequestId, setProcessingStatus, resetProcessingSteps, renderProcessingProgress, monitorProgress, markRunningStepAsFailed } from "./js/progress.js";
 import {
   getComparisonMode, setSplitPosition, cancelRevealSweep, playRevealSweep, setComparisonView, setLightboxVersion, openImageLightbox, clearEnhancedOutput } from "./js/viewer.js";
+
+if (isNativeApp()) {
+  document.querySelectorAll("[data-web-only]").forEach((el) => {
+    el.hidden = true;
+  });
+}
 
 let currentImageUrl = null;
 let enhancedImageUrl = null;
@@ -20,6 +28,8 @@ function revokeEnhancedUrls() {
   if (enhancedPngUrl) URL.revokeObjectURL(enhancedPngUrl);
   enhancedImageUrl = null;
   enhancedPngUrl = null;
+  currentEnhancedJpegBlob = null;
+  currentEnhancedPngBlob = null;
 }
 
 function showImage(file) {
@@ -80,45 +90,93 @@ async function applyEnhancement({ scrollToResult = true } = {}) {
   setProcessingStatus("Diagnosing scene exposure, warmth & optical sharpness...", "indeterminate");
 
   const temporaryUrls = [];
+  const useBackend = hasBackendApi();
   const requestId = createRequestId();
   let requestFinished = false;
-  const progressTask = monitorProgress(requestId, () => requestFinished, (payload) => {
-    if (runVersion === selectionVersion) renderProcessingProgress(payload);
-  });
+  let progressTask = Promise.resolve();
 
   try {
-    const formData = new FormData();
-    formData.append("file", currentFile, currentFile.name);
+    let jpegBlob;
+    let width;
+    let height;
+    let origWidth;
+    let origHeight;
+    let outScale = "1x";
+    let autoSummary;
+    let meanChange = null;
+    let changedPixels = null;
 
-    let response;
-    try {
-      response = await fetch("/api/enhance", {
-        method: "POST",
-        headers: { "X-Request-ID": requestId },
-        body: formData,
+    if (useBackend) {
+      progressTask = monitorProgress(requestId, () => requestFinished, (payload) => {
+        if (runVersion === selectionVersion) renderProcessingProgress(payload);
       });
-    } catch {
-      throw new Error("Could not reach the enhancement service. Please refresh and try again.");
-    } finally {
+
+      const formData = new FormData();
+      formData.append("file", currentFile, currentFile.name);
+
+      let response = null;
+      let networkFailed = false;
+      try {
+        response = await fetch(apiUrl("/api/enhance"), {
+          method: "POST",
+          headers: { "X-Request-ID": requestId },
+          body: formData,
+        });
+      } catch {
+        networkFailed = true;
+      } finally {
+        requestFinished = true;
+      }
+
+      await progressTask;
+
+      if (networkFailed) {
+        resetProcessingSteps();
+        setProcessingStatus("Backend offline — running on-device darkroom pipeline...", "indeterminate");
+        const local = await enhanceImageLocally(currentFile, (payload) => {
+          if (runVersion === selectionVersion) renderProcessingProgress(payload);
+        });
+        jpegBlob = local.blob;
+        width = String(local.width);
+        height = String(local.height);
+        origWidth = String(local.origWidth);
+        origHeight = String(local.origHeight);
+        outScale = local.outputScale;
+        autoSummary = local.autoSummary;
+        meanChange = local.meanAbsChange;
+        changedPixels = local.changedPixelsPercent;
+      } else {
+        if (!response.ok) throw new Error(await readServiceError(response));
+        if (!(response.headers.get("content-type") || "").startsWith("image/jpeg")) {
+          throw new Error("The service returned an unexpected image format.");
+        }
+
+        width = response.headers.get("X-Image-Width");
+        height = response.headers.get("X-Image-Height");
+        origWidth = response.headers.get("X-Original-Width");
+        origHeight = response.headers.get("X-Original-Height");
+        outScale = response.headers.get("X-Output-Scale") || "1x";
+        autoSummary = response.headers.get("X-Auto-Summary");
+        meanChange = response.headers.get("X-Mean-Absolute-Pixel-Change");
+        changedPixels = response.headers.get("X-Changed-Pixels-Percent");
+        jpegBlob = await response.blob();
+      }
+    } else {
       requestFinished = true;
+      const local = await enhanceImageLocally(currentFile, (payload) => {
+        if (runVersion === selectionVersion) renderProcessingProgress(payload);
+      });
+      jpegBlob = local.blob;
+      width = String(local.width);
+      height = String(local.height);
+      origWidth = String(local.origWidth);
+      origHeight = String(local.origHeight);
+      outScale = local.outputScale;
+      autoSummary = local.autoSummary;
+      meanChange = local.meanAbsChange;
+      changedPixels = local.changedPixelsPercent;
     }
 
-    await progressTask;
-    if (!response.ok) throw new Error(await readServiceError(response));
-    if (!(response.headers.get("content-type") || "").startsWith("image/jpeg")) {
-      throw new Error("The service returned an unexpected image format.");
-    }
-
-    const width = response.headers.get("X-Image-Width");
-    const height = response.headers.get("X-Image-Height");
-    const origWidth = response.headers.get("X-Original-Width");
-    const origHeight = response.headers.get("X-Original-Height");
-    const outScale = response.headers.get("X-Output-Scale") || "1x";
-    const autoSummary = response.headers.get("X-Auto-Summary");
-    const meanChange = response.headers.get("X-Mean-Absolute-Pixel-Change");
-    const changedPixels = response.headers.get("X-Changed-Pixels-Percent");
-
-    const jpegBlob = await response.blob();
     if (runVersion !== selectionVersion) return;
 
     const jpegUrl = URL.createObjectURL(jpegBlob);
@@ -132,6 +190,8 @@ async function applyEnhancement({ scrollToResult = true } = {}) {
     clearEnhancedOutput(revokeEnhancedUrls);
     enhancedImageUrl = jpegUrl;
     enhancedPngUrl = pngUrl;
+    currentEnhancedJpegBlob = jpegBlob;
+    currentEnhancedPngBlob = pngBlob;
     temporaryUrls.length = 0;
 
     const baseName = currentFile.name.replace(/\.[^.]+$/, "") || "picture";
@@ -185,10 +245,79 @@ async function applyEnhancement({ scrollToResult = true } = {}) {
   }
 }
 
+let currentEnhancedJpegBlob = null;
+let currentEnhancedPngBlob = null;
+
+async function blobToDataUrl(blob) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onloadend = () => resolve(reader.result);
+    reader.onerror = () => reject(new Error("Could not read image data."));
+    reader.readAsDataURL(blob);
+  });
+}
+
+async function handleNativeDownload(event, blob, fallbackName, mimeType) {
+  const bridge = window.PictureStudioBridge;
+  if (!bridge || typeof bridge.saveImage !== "function" || !blob) return;
+  event.preventDefault();
+  try {
+    const dataUrl = await blobToDataUrl(blob);
+    const saved = bridge.saveImage(dataUrl, fallbackName, mimeType);
+    setProcessingStatus(
+      saved ? `Saved ${fallbackName} to Pictures/Picture Studio.` : "Couldn't save photo to Gallery.",
+      saved ? 100 : null,
+      !saved,
+    );
+  } catch {
+    setProcessingStatus("Couldn't save photo to Gallery.", null, true);
+  }
+}
+
+async function blobToDataUrl(blob) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onloadend = () => resolve(reader.result);
+    reader.onerror = () => reject(new Error("Could not read image data."));
+    reader.readAsDataURL(blob);
+  });
+}
+
+async function handleNativeDownload(event, blob, fallbackName, mimeType) {
+  const bridge = window.PictureStudioBridge;
+  if (!bridge || typeof bridge.saveImage !== "function" || !blob) return;
+  event.preventDefault();
+  try {
+    const dataUrl = await blobToDataUrl(blob);
+    const saved = bridge.saveImage(dataUrl, fallbackName, mimeType);
+    setProcessingStatus(
+      saved ? `Saved ${fallbackName} to Pictures/Picture Studio.` : "Couldn't save photo to Gallery.",
+      saved ? 100 : null,
+      !saved,
+    );
+  } catch {
+    setProcessingStatus("Couldn't save photo to Gallery.", null, true);
+  }
+}
+
 dom.headerUploadBtn.addEventListener("click", openPicker);
 dom.chooseButton.addEventListener("click", openPicker);
 dom.changeButton.addEventListener("click", openPicker);
 dom.enhanceAnotherBtn.addEventListener("click", openPicker);
+
+dom.downloadJpegLink.addEventListener("click", (event) => {
+  handleNativeDownload(event, currentEnhancedJpegBlob, dom.downloadJpegLink.download || "picture-enhanced.jpg", "image/jpeg");
+});
+dom.downloadPngLink.addEventListener("click", (event) => {
+  handleNativeDownload(event, currentEnhancedPngBlob, dom.downloadPngLink.download || "picture-enhanced.png", "image/png");
+});
+
+dom.downloadJpegLink.addEventListener("click", (event) => {
+  handleNativeDownload(event, currentEnhancedJpegBlob, dom.downloadJpegLink.download || "picture-enhanced.jpg", "image/jpeg");
+});
+dom.downloadPngLink.addEventListener("click", (event) => {
+  handleNativeDownload(event, currentEnhancedPngBlob, dom.downloadPngLink.download || "picture-enhanced.png", "image/png");
+});
 
 dom.splitRange.addEventListener("input", () => {
   cancelRevealSweep();

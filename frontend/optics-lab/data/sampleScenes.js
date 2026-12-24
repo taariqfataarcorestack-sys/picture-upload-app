@@ -5,6 +5,7 @@ export const SAMPLE_SCENES = [
     subtitle: "Tests Smart HDR flatness, hair-edge haloing, and skin warmth drift",
     src: "/api/lab/orig/backlit-portrait",
     thumb: "/api/lab/thumb/backlit-portrait",
+    staticSrc: "/assets/optics-lab/backlit-portrait.jpg",
     recommendedPreset: "natural-filmic",
     stressPoints: [
       "Fine backlit hair strands meeting blown sky",
@@ -18,6 +19,7 @@ export const SAMPLE_SCENES = [
     subtitle: "Tests oil-painting olive leaves, roofline USM halos, and sky cyan shift",
     src: "/api/lab/orig/limestone-courtyard",
     thumb: "/api/lab/thumb/limestone-courtyard",
+    staticSrc: "/assets/optics-lab/limestone-courtyard.jpg",
     recommendedPreset: "project-indigo",
     stressPoints: [
       "High-frequency olive & ivy foliage micro-texture",
@@ -31,6 +33,7 @@ export const SAMPLE_SCENES = [
     subtitle: "Tests neon core clipping, shadow watercolor smear, and gain-map glare",
     src: "/api/lab/orig/rain-street",
     thumb: "/api/lab/thumb/rain-street",
+    staticSrc: "/assets/optics-lab/rain-street.jpg",
     recommendedPreset: "natural-filmic",
     stressPoints: [
       "Intense red/white neon cores & hue skew",
@@ -44,6 +47,7 @@ export const SAMPLE_SCENES = [
     subtitle: "Tests ultra-fine fur/whisker acutance, red/blue separation, and eye catchlights",
     src: "/api/lab/orig/baboon",
     thumb: "/api/lab/thumb/baboon",
+    staticSrc: "/assets/optics-lab/baboon.jpg",
     recommendedPreset: "project-indigo",
     stressPoints: [
       "High-frequency cheek fur & crisp white whiskers",
@@ -57,6 +61,7 @@ export const SAMPLE_SCENES = [
     subtitle: "Tests delicate wing vein edges, golden-to-black contrast, and pink bokeh smoothness",
     src: "/api/lab/orig/butterfly",
     thumb: "/api/lab/thumb/butterfly",
+    staticSrc: "/assets/optics-lab/butterfly.jpg",
     recommendedPreset: "natural-filmic",
     stressPoints: [
       "Crisp black wing veins separating warm gold scales",
@@ -70,6 +75,7 @@ export const SAMPLE_SCENES = [
     subtitle: "Tests glossy red/green skin highlight roll-off, rich color density, and stem texture",
     src: "/api/lab/orig/peppers",
     thumb: "/api/lab/thumb/peppers",
+    staticSrc: "/assets/optics-lab/peppers.jpg",
     recommendedPreset: "natural-filmic",
     stressPoints: [
       "Glossy curved highlights on red & green bell peppers",
@@ -83,6 +89,7 @@ export const SAMPLE_SCENES = [
     subtitle: "Tests blown white hijab & beaded dress roll-off, warm skin tone, and soft daylight foliage",
     src: "/api/lab/orig/bride-portrait",
     thumb: "/api/lab/thumb/bride-portrait",
+    staticSrc: "/assets/optics-lab/bride-portrait.jpg",
     recommendedPreset: "project-indigo",
     stressPoints: [
       "Pure white hijab & silver dress beading kept unclipped",
@@ -96,6 +103,7 @@ export const SAMPLE_SCENES = [
     subtitle: "Tests bright ivory lace dress roll-off, dual skin tones, dark suit, and leaf bokeh",
     src: "/api/lab/orig/wedding-selfie",
     thumb: "/api/lab/thumb/wedding-selfie",
+    staticSrc: "/assets/optics-lab/wedding-selfie.jpg",
     recommendedPreset: "project-indigo",
     stressPoints: [
       "Ivory wedding dress embroidery kept crisp & unclipped",

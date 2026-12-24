@@ -24,6 +24,19 @@ There are **zero manual enhancement sliders or resolution presets** in the Studi
 
 ---
 
+## Download Android APK
+
+Picture Studio ships as both a **web browser app** and a **standalone Android APK** (`PictureStudio.apk`) powered by Capacitor 8 and an on-device six-stage computational photography pipeline.
+
+- **GitHub Releases (Latest)**: [`Download PictureStudio.apk`](https://github.com/taariqfataarcorestack-sys/picture-upload-app/releases/latest/download/PictureStudio.apk)
+- **Local server download**: When running this server locally, open <http://localhost:3000/download/PictureStudio.apk> (or tap **Download Android APK** in the web app footer).
+- **Works standalone & offline**: The APK bundles the full Picture Studio UI, Optics Lab (all 4 views + sample scenes), a pure-JS 6-stage on-device photo enhancer, and native Android `MediaStore` saving to **Pictures/Picture Studio**.
+- **Automated CI builds**: `.github/workflows/build-android-apk.yml` builds and publishes `PictureStudio.apk` on pushes to `main` (and via manual `workflow_dispatch`) using Node.js 22, Java 21 (Temurin), and Android SDK 36.
+
+To install on Android: download `PictureStudio.apk`, open it on your phone, allow **Install unknown apps** if prompted, and launch **Picture Studio**.
+
+---
+
 ## Quick start
 
 Requires **Node.js 20+** (native bindings for `sharp` and `onnxruntime-node` install via `npm install`).

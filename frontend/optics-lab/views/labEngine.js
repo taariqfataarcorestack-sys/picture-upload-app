@@ -1,3 +1,7 @@
+import { enhanceImageLocally } from "../../js/localEngine.js";
+import { apiUrl, hasBackendApi, resolveSceneSrc } from "../../js/runtime.js";
+import { enhanceImageLocally } from "../../js/localEngine.js";
+import { apiUrl, hasBackendApi, resolveSceneSrc } from "../../js/runtime.js";
 import { computeImageMetrics } from "../utils/imagePipeline.js";
 import { SAMPLE_SCENES } from "../data/pipelineData.js";
 import { state } from "../state.js";
@@ -135,38 +139,58 @@ export async function ensureEngineProcessed(
 
   const task = (async () => {
     const t0 = performance.now();
-    let enhanceRes;
+    const useBackend = hasBackendApi();
+    let enhancedBlob = null;
+    let enhanceRes = null;
+    let localMeta = null;
 
-    if (isSampleScene) {
-      const url = `/api/lab/scene/${encodeURIComponent(scene.id)}?preview=1${force ? "&force=1" : ""}`;
-      enhanceRes = await fetch(url, { cache: force ? "no-store" : "default" });
-    } else {
-      const imgRes = await fetch(scene.src, { signal: controller?.signal });
-      if (!imgRes.ok) throw new Error("Failed to read sample image.");
-      const srcBlob = await imgRes.blob();
-      const ext = srcBlob.type.includes("png") ? "png" : srcBlob.type.includes("webp") ? "webp" : "jpg";
-      const form = new FormData();
-      form.append("file", srcBlob, `optics-scene.${ext}`);
-      enhanceRes = await fetch("/api/enhance", { method: "POST", body: form, signal: controller?.signal });
-    }
-
-    if (!enhanceRes.ok) {
-      let detail = `Enhancer returned HTTP ${enhanceRes.status}`;
+    if (useBackend) {
       try {
-        const body = await enhanceRes.json();
-        if (body?.detail) detail = body.detail;
-      } catch {
-        // Keep status message
+        if (isSampleScene) {
+          const url = apiUrl(`/api/lab/scene/${encodeURIComponent(scene.id)}?preview=1${force ? "&force=1" : ""}`);
+          enhanceRes = await fetch(url, { cache: force ? "no-store" : "default" });
+        } else {
+          const imgRes = await fetch(scene.src, { signal: controller?.signal });
+          if (!imgRes.ok) throw new Error("Failed to read sample image.");
+          const srcBlob = await imgRes.blob();
+          const ext = srcBlob.type.includes("png") ? "png" : srcBlob.type.includes("webp") ? "webp" : "jpg";
+          const form = new FormData();
+          form.append("file", srcBlob, `optics-scene.${ext}`);
+          enhanceRes = await fetch(apiUrl("/api/enhance"), { method: "POST", body: form, signal: controller?.signal });
+        }
+      } catch (err) {
+        if (err?.name === "AbortError") throw err;
+        enhanceRes = null;
       }
-      throw new Error(detail);
     }
 
-    const enhancedBlob = await enhanceRes.blob();
+    if (enhanceRes) {
+      if (!enhanceRes.ok) {
+        let detail = `Enhancer returned HTTP ${enhanceRes.status}`;
+        try {
+          const body = await enhanceRes.json();
+          if (body?.detail) detail = body.detail;
+        } catch {
+          // Keep status message
+        }
+        throw new Error(detail);
+      }
+      enhancedBlob = await enhanceRes.blob();
+    } else {
+      // Standalone APK or offline fallback: run pure-JS 6-stage engine on the bundled image
+      const srcRes = await fetch(resolveSceneSrc(scene), { signal: controller?.signal });
+      if (!srcRes.ok) throw new Error("Failed to read sample image.");
+      const srcBlob = await srcRes.blob();
+      const local = await enhanceImageLocally(srcBlob, null, { maxSide: 640 });
+      enhancedBlob = local.blob;
+      localMeta = local;
+    }
+
     let targetW = width;
     let targetH = height;
     if (!targetW || !targetH) {
-      const headerW = Number(enhanceRes.headers.get("X-Image-Width")) || 0;
-      const headerH = Number(enhanceRes.headers.get("X-Image-Height")) || 0;
+      const headerW = localMeta ? localMeta.width : Number(enhanceRes.headers.get("X-Image-Width")) || 0;
+      const headerH = localMeta ? localMeta.height : Number(enhanceRes.headers.get("X-Image-Height")) || 0;
       const scale = headerW && headerH ? Math.min(1, 640 / Math.max(headerW, headerH)) : 1;
       targetW = headerW ? Math.max(32, Math.round(headerW * scale)) : 640;
       targetH = headerH ? Math.max(32, Math.round(headerH * scale)) : 480;
@@ -175,24 +199,36 @@ export async function ensureEngineProcessed(
     const rawBuf = await decodeBlobToSize(enhancedBlob, targetW, targetH);
     const metrics = computeImageMetrics(rawBuf, targetW, targetH);
     const elapsedMs = Math.round(performance.now() - t0);
-    const cacheStatus = enhanceRes.headers.get("X-Cache") || "MISS";
+    const cacheStatus = enhanceRes ? enhanceRes.headers.get("X-Cache") || "MISS" : "LOCAL";
 
     const entry = {
       width: targetW,
       height: targetH,
       rawBuf,
       metrics,
-      meta: {
-        summary: enhanceRes.headers.get("X-Auto-Summary") || "Enhanced via Picture Studio",
-        profileLabel: enhanceRes.headers.get("X-Profile-Label") || "",
-        upscaleDecision: enhanceRes.headers.get("X-Upscale-Decision") || "",
-        outputWidth: enhanceRes.headers.get("X-Image-Width") || String(targetW),
-        outputHeight: enhanceRes.headers.get("X-Image-Height") || String(targetH),
-        meanShift: enhanceRes.headers.get("X-Mean-Absolute-Pixel-Change") || "",
-        changedPct: enhanceRes.headers.get("X-Changed-Pixels-Percent") || "",
-        elapsedMs,
-        cacheHit: cacheStatus === "HIT",
-      },
+      meta: localMeta
+        ? {
+            summary: localMeta.autoSummary,
+            profileLabel: localMeta.profileLabel,
+            upscaleDecision: localMeta.upscaleDecision,
+            outputWidth: String(localMeta.width),
+            outputHeight: String(localMeta.height),
+            meanShift: localMeta.meanAbsChange,
+            changedPct: localMeta.changedPixelsPercent,
+            elapsedMs,
+            cacheHit: false,
+          }
+        : {
+            summary: enhanceRes.headers.get("X-Auto-Summary") || "Enhanced via Picture Studio",
+            profileLabel: enhanceRes.headers.get("X-Profile-Label") || "",
+            upscaleDecision: enhanceRes.headers.get("X-Upscale-Decision") || "",
+            outputWidth: enhanceRes.headers.get("X-Image-Width") || String(targetW),
+            outputHeight: enhanceRes.headers.get("X-Image-Height") || String(targetH),
+            meanShift: enhanceRes.headers.get("X-Mean-Absolute-Pixel-Change") || "",
+            changedPct: enhanceRes.headers.get("X-Changed-Pixels-Percent") || "",
+            elapsedMs,
+            cacheHit: cacheStatus === "HIT",
+          },
     };
     state.engineCache.set(key, entry);
     return entry;
@@ -225,12 +261,12 @@ export async function ensureEngineProcessed(
  * so switching scenes inside Live Lab is instantaneous.
  */
 export function prefetchAllLabScenes() {
-  if (prefetchStarted) return;
+  if (prefetchStarted || !hasBackendApi()) return;
   prefetchStarted = true;
 
   const run = async () => {
     try {
-      const res = await fetch("/api/lab/cache", { cache: "no-store" });
+      const res = await fetch(apiUrl("/api/lab/cache"), { cache: "no-store" });
       if (!res.ok) return;
       const status = await res.json();
       for (const scene of SAMPLE_SCENES) {

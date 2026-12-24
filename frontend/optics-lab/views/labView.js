@@ -1,5 +1,6 @@
 import { SAMPLE_SCENES } from "../data/pipelineData.js";
 import { PIPELINE_PRESETS, processImageBuffer, FLAGSHIP_PRO_PARAMS } from "../utils/imagePipeline.js";
+import { resolveSceneThumb } from "../../js/runtime.js";
 import { appRoot, state, SLIDER_SPECS, esc } from "../state.js";
 import { getRightLabel, getRightMetrics, ensureEngineProcessed, applyZebra } from "./labEngine.js";
 import {
@@ -63,7 +64,7 @@ export function renderLiveLabView() {
 
   const sceneBtns = SAMPLE_SCENES.map(
     (s) => `<button type="button" class="scene-btn" data-scene-id="${esc(s.id)}" aria-pressed="${state.sceneId === s.id}">
-      <img class="scene-thumb" src="${esc(s.thumb || s.src)}" alt="${esc(s.title)}" loading="eager" decoding="async" referrerpolicy="no-referrer">
+      <img class="scene-thumb" src="${esc(resolveSceneThumb(s))}" alt="${esc(s.title)}" loading="eager" decoding="async" referrerpolicy="no-referrer">
       <span>
         <div class="scene-title">${esc(s.title)}</div>
         <div class="scene-sub">${esc(s.subtitle)}</div>

@@ -6,7 +6,10 @@
   "scripts": {
     "dev": "node backend/server.js",
     "start": "node backend/server.js",
-    "build": "node -e 'const fs=require(\"node:fs\"),path=require(\"node:path\"),{execFileSync}=require(\"node:child_process\");const walk=(d)=>fs.readdirSync(d,{withFileTypes:true}).flatMap((e)=>e.isDirectory()?walk(path.join(d,e.name)):e.name.endsWith(\".js\")?[path.join(d,e.name)]:[]);for(const f of [...walk(\"backend\"),...walk(\"frontend\")])execFileSync(process.execPath,[\"--check\",f],{stdio:\"inherit\"});console.log(\"All JS modules syntax-checked.\");'",
+    "build": "node scripts/build-web-bundle.mjs",
+    "build:web": "node scripts/build-web-bundle.mjs",
+    "android:sync": "npm run build:web && npx cap sync android",
+    "build:apk": "npm run android:sync && cd android && ./gradlew assembleDebug --no-daemon --parallel --build-cache && cp app/build/outputs/apk/debug/app-debug.apk ../PictureStudio.apk",
     "lint": "node -e 'const fs=require(\"node:fs\"),path=require(\"node:path\"),{execFileSync}=require(\"node:child_process\");const walk=(d)=>fs.readdirSync(d,{withFileTypes:true}).flatMap((e)=>e.isDirectory()?walk(path.join(d,e.name)):e.name.endsWith(\".js\")?[path.join(d,e.name)]:[]);for(const f of [...walk(\"backend\"),...walk(\"frontend\")])execFileSync(process.execPath,[\"--check\",f],{stdio:\"inherit\"});console.log(\"All JS modules syntax-checked.\");'",
     "test": "node --test frontend/optics-lab/utils/pipeline.test.js"
   },

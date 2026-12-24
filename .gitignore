@@ -4,3 +4,15 @@ node_modules/
 tmp/
 .env
 .env.local
+dist-web/
+android/local.properties
+android/.gradle/
+android/build/
+android/app/build/
+
+dist-web/
+android/local.properties
+android/.gradle/
+android/build/
+android/app/build/
+

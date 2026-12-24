@@ -1,5 +1,7 @@
 import { SAMPLE_SCENES } from "../data/pipelineData.js";
 import { processImageBuffer, computeImageMetrics, FLAGSHIP_PRO_PARAMS } from "../utils/imagePipeline.js";
+import { resolveSceneSrc } from "../../js/runtime.js";
+import { resolveSceneSrc } from "../../js/runtime.js";
 import { state, esc } from "../state.js";
 import {
   applyZebra,
@@ -293,7 +295,7 @@ export async function ensureSceneLoaded() {
     await new Promise((resolve, reject) => {
       img.onload = resolve;
       img.onerror = () => reject(new Error("Could not decode image asset."));
-      img.src = scene.src;
+      img.src = resolveSceneSrc(scene);
     });
     if (myToken !== loadToken) return;
     const scale = Math.min(1, 640 / Math.max(img.naturalWidth, img.naturalHeight));

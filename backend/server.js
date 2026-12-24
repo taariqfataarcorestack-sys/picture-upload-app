@@ -343,6 +343,36 @@ app.use("/styles", express.static(path.join(FRONTEND_DIR, "styles"), staticOpts)
 app.use("/js", express.static(path.join(FRONTEND_DIR, "js"), staticOpts));
 app.use("/optics-lab", express.static(OPTICS_LAB_DIR, { ...staticOpts, index: false }));
 
+const APK_FILE_PATH = path.join(__dirname, "..", "PictureStudio.apk");
+
+app.get("/download/PictureStudio.apk", (_req, res) => {
+  if (!fs.existsSync(APK_FILE_PATH)) {
+    return res.status(404).json({
+      detail: "PictureStudio.apk has not been built yet. Run npm run build:apk or download from GitHub Releases.",
+    });
+  }
+  res.set({
+    "Content-Type": "application/vnd.android.package-archive",
+    "Cache-Control": "no-cache",
+  });
+  return res.download(APK_FILE_PATH, "PictureStudio.apk");
+});
+
+const APK_FILE_PATH = path.join(__dirname, "..", "PictureStudio.apk");
+
+app.get("/download/PictureStudio.apk", (_req, res) => {
+  if (!fs.existsSync(APK_FILE_PATH)) {
+    return res.status(404).json({
+      detail: "PictureStudio.apk has not been built yet. Run npm run build:apk or download from GitHub Releases.",
+    });
+  }
+  res.set({
+    "Content-Type": "application/vnd.android.package-archive",
+    "Cache-Control": "no-cache",
+  });
+  return res.download(APK_FILE_PATH, "PictureStudio.apk");
+});
+
 app.get(
   ["/optics-lab", "/optics-lab/", "/optics-lab/pipeline", "/optics-lab/routing", "/optics-lab/lab", "/optics-lab/blueprint"],
   (_req, res) => {
