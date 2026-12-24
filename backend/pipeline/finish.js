@@ -126,16 +126,16 @@ export function finishLabAndDither(
     const vignette = Math.pow(clamp01(r2), 2.0) * vigStrength * 100 * (1 - skin * 0.9) * (1 - foliage * 0.85) * deepShadowProtect;
 
     // Gently open shadowed trees/leaves and genuinely shadowy skin so foliage & hair stay legible
-    const foliageLift = foliage * smoothstep(5, 15, L) * (1 - smoothstep(46, 76, L)) * 6.8 * strC;
+    const foliageLift = foliage * smoothstep(1.5, 9, L) * (1 - smoothstep(38, 68, L)) * 5.8 * strC;
     const skinLumaLift = skin * smoothstep(12, 26, L) * (1 - smoothstep(32, 48, L)) * 1.1 * strC;
     const newL = clamp(L - skyDarken - filmDensity - vignette + foliageLift + skinLumaLift, 0, 100);
 
-    // 5. Restrained vibrance on muted tones + vibrant natural olive/emerald foliage + true neutral skin
+    // 5. Restrained vibrance on muted tones + natural evergreen/olive foliage + true neutral skin
     const vibMask = 1 - smoothstep(16, 46, chroma);
-    const vib = (vibBoost * vibMask + skyBoost * skyActive) * (1 - skin * 0.90) * (1 - foliage * 0.50);
+    const vib = (vibBoost * vibMask + skyBoost * skyActive) * (1 - skin * 0.90) * (1 - foliage * 0.62);
 
-    const foliageShiftA = -0.55 * foliage * smoothstep(10, 30, chroma) * strC;
-    const foliageShiftB = -0.25 * foliage * smoothstep(14, 38, b) * strC;
+    const foliageShiftA = -0.20 * foliage * smoothstep(12, 34, chroma) * strC;
+    const foliageShiftB = -0.08 * foliage * smoothstep(16, 42, b) * strC;
 
     let outA =
       a * (1 + vib) * (1 - skin) +
@@ -163,25 +163,25 @@ export function finishLabAndDither(
     lab[idx + 2] = outB;
   }
 
-  // Step 6c: Lens-PSF Clamped Richardson-Lucy Deconvolution + micro-definition
-  // Inverts mild optical lens MTF blur strictly within 3x3 local min/max bounds (ZERO halos!).
+  // Step 6c: Lens-PSF Clamped Richardson-Lucy Deconvolution + shadow-safe optical micro-definition
+  // Balanced with Stage 3b linear-light Guided Filter LTM so edges stay crisp without crunching dark foliage.
   const lum = new Float32Array(pixelCount);
   for (let i = 0; i < pixelCount; i++) lum[i] = lab[i * 3] / 100;
 
-  const psfSigma = detailBoostApplied ? 0.72 : 0.80;
+  const psfSigma = detailBoostApplied ? 0.68 : 0.72;
   const styleSharpMult =
-    style === "crisp" ? 1.48 : style === "portrait" ? 0.82 : style === "natural" ? 0.86 : style === "vivid" ? 1.18 : 1.0;
+    style === "crisp" ? 1.38 : style === "portrait" ? 0.80 : style === "natural" ? 0.82 : style === "vivid" ? 1.12 : 1.0;
   const exifSharpBias = scene?.exif?.sharpenBias || 1.0;
-  const sharpScale = clamp(styleSharpMult * exifSharpBias * (1 + userSharp * 0.85), 0.12, 2.25);
+  const sharpScale = clamp(styleSharpMult * exifSharpBias * (1 + userSharp * 0.85), 0.12, 2.1);
 
   // Fast 2-iteration multiplicative Richardson-Lucy estimate on luminance plane
   const est = new Float32Array(lum);
   const ratioBuf = new Float32Array(pixelCount);
-  const rlWeight = clamp((detailBoostApplied ? 0.52 : 0.58 + scene.sharpenNeed * 0.24) * Math.min(1.05, strength) * sharpScale, 0.10, 0.96);
+  const rlWeight = clamp((detailBoostApplied ? 0.30 : 0.34 + scene.sharpenNeed * 0.14) * Math.min(1.0, strength) * sharpScale, 0.08, 0.68);
   for (let iter = 0; iter < 2; iter++) {
     const conv = gaussianBlur1D(est, width, height, psfSigma);
     for (let i = 0; i < pixelCount; i++) {
-      ratioBuf[i] = clamp((lum[i] + 0.018) / (conv[i] + 0.018), 0.72, 1.38);
+      ratioBuf[i] = clamp((lum[i] + 0.025) / (conv[i] + 0.025), 0.82, 1.24);
     }
     const corr = gaussianBlur1D(ratioBuf, width, height, psfSigma);
     for (let i = 0; i < pixelCount; i++) {
@@ -189,15 +189,15 @@ export function finishLabAndDither(
     }
   }
 
-  const fineBlur = gaussianBlur1D(lum, width, height, detailBoostApplied ? 0.68 : 0.78);
-  const microBlur = gaussianBlur1D(lum, width, height, 2.2);
-  const clarityBlur = gaussianBlur1D(lum, width, height, detailBoostApplied ? 6.0 : 4.8);
-  const fineGain = (detailBoostApplied ? 0.62 : 0.68 + scene.sharpenNeed * 0.36) * Math.min(1.05, strength) * sharpScale;
-  const microGain = (detailBoostApplied ? 0.42 : 0.46) * Math.min(1.05, strength) * sharpScale;
-  const clarityGain = (detailBoostApplied ? 0.22 : 0.26) * Math.min(1.05, strength) * Math.min(1.2, sharpScale);
-  const posCap = (detailBoostApplied ? 0.062 : 0.068) * Math.min(1.05, strength) * Math.max(1, sharpScale * 0.80);
-  const negCap = (detailBoostApplied ? 0.064 : 0.070) * Math.min(1.05, strength) * Math.max(1, sharpScale * 0.80);
-  const baseNoiseFloor = detailBoostApplied ? 0.010 : 0.008;
+  const fineBlur = gaussianBlur1D(lum, width, height, detailBoostApplied ? 0.64 : 0.72);
+  const microBlur = gaussianBlur1D(lum, width, height, 2.0);
+  const clarityBlur = gaussianBlur1D(lum, width, height, detailBoostApplied ? 5.6 : 4.6);
+  const fineGain = (detailBoostApplied ? 0.38 : 0.42 + scene.sharpenNeed * 0.22) * Math.min(1.0, strength) * sharpScale;
+  const microGain = (detailBoostApplied ? 0.20 : 0.22) * Math.min(1.0, strength) * sharpScale;
+  const clarityGain = (detailBoostApplied ? 0.09 : 0.11) * Math.min(1.0, strength) * Math.min(1.15, sharpScale);
+  const posCap = (detailBoostApplied ? 0.044 : 0.048) * Math.min(1.0, strength) * Math.max(1, sharpScale * 0.78);
+  const negCap = (detailBoostApplied ? 0.036 : 0.040) * Math.min(1.0, strength) * Math.max(1, sharpScale * 0.78);
+  const baseNoiseFloor = detailBoostApplied ? 0.011 : 0.009;
   const noiseFloor = baseNoiseFloor + clamp(scene.noiseLevel * 0.0044, 0, 0.028);
 
   for (let y = 0; y < height; y++) {
@@ -225,14 +225,16 @@ export function finishLabAndDither(
       const localMax = Math.max(c, nTL, nT, nTR, nL, nR, nBL, nB, nBR);
       const edgeContrast = localMax - localMin;
 
-      const shadowCore = 0.72 + 0.28 * smoothstep(0.04, 0.22, c);
+      // Gently taper sharpening in deep shadows so dark pine needles & rocks stay airy and detailed, never black-crushed
+      const shadowCore = 0.36 + 0.64 * smoothstep(0.06, 0.28, c);
+      const darkNegDamp = 0.22 + 0.78 * smoothstep(0.08, 0.30, c);
       const hairAmt = hairMask ? clamp01(hairMask[p]) : 0;
       const eyeAmt = eyeBrowMask ? clamp01(eyeBrowMask[p]) : 0;
       const folAmt = clamp01(foliageMask[p]);
       // Only quiet flat skin patches; keep freckles, pores, eyes, brows, lashes, and hair crisp
       const smoothSkinProtect = clamp01(skinMask[p]) * (1 - smoothstep(0.03, 0.10, grad)) * (1 - eyeAmt * 0.95);
-      // 3-band wavelet-style boost: lifts dense olive leaves, pine needles, hair strands & eye/brow clarity
-      const waveletBoost = 1 + folAmt * 0.34 + hairAmt * 0.26 + eyeAmt * 0.32;
+      // Controlled 3-band detail lift: crisp foliage, hair & eyes without harsh black/neon clumping
+      const waveletBoost = 1 + folAmt * 0.14 + hairAmt * 0.16 + eyeAmt * 0.20;
       const mask =
         smoothstep(noiseFloor, noiseFloor * 2.0, grad) *
         smoothstep(noiseFloor * 0.28, noiseFloor * 0.95, edgeContrast) *
@@ -244,14 +246,37 @@ export function finishLabAndDither(
 
       const psfDelta = clamp(est[p] - c, -negCap, posCap);
       const fine = clamp(c - fineBlur[p], -negCap, posCap);
-      const micro = clamp(fineBlur[p] - microBlur[p], -negCap * 0.85, posCap * 0.85);
-      const clarity = clamp(microBlur[p] - clarityBlur[p], -negCap * 0.65, posCap * 0.65);
-      const clarityMask = shadowCore * (1 - clamp01(skyMask[p]) * 0.92) * (1 - clamp01(skinMask[p]) * 0.70 * (1 - eyeAmt));
+      const micro = clamp(fineBlur[p] - microBlur[p], -negCap * 0.75, posCap * 0.80);
+      const clarity = clamp(microBlur[p] - clarityBlur[p], -negCap * 0.55, posCap * 0.60);
+      const clarityMask = shadowCore * (1 - clamp01(skyMask[p]) * 0.92) * (1 - clamp01(skinMask[p]) * 0.72 * (1 - eyeAmt));
       // Subtle catchlight pop on bright specular eye reflections inside eyeBrowMask
-      const eyeCatchlight = eyeAmt * smoothstep(0.55, 0.88, c) * 0.025 * Math.min(1, strength);
-      const rawSharp = c + (psfDelta * rlWeight + fine * fineGain + micro * microGain) * mask + clarity * clarityGain * clarityMask + eyeCatchlight;
-      const margin = 0.028 + folAmt * 0.008;
-      lab[p * 3] = clamp01(clamp(rawSharp, Math.max(0, localMin - margin), Math.min(1, localMax + margin))) * 100;
+      const eyeCatchlight = eyeAmt * smoothstep(0.55, 0.88, c) * 0.022 * Math.min(1, strength);
+
+      let delta = (psfDelta * rlWeight + fine * fineGain + micro * microGain) * mask + clarity * clarityGain * clarityMask;
+      // Asymmetric overshoot protection: negative sharpening deltas cannot crush dark tones
+      if (delta < 0) delta *= darkNegDamp;
+      const negMargin = 0.004 * smoothstep(0.12, 0.36, c);
+      const posMargin = 0.010;
+      const newL = clamp01(
+        clamp(c + delta + eyeCatchlight, Math.max(0, localMin - negMargin), Math.min(1, localMax + posMargin)),
+      ) * 100;
+
+      const p3 = p * 3;
+      lab[p3] = newL;
+      // Gamut-clamp chroma after luminance sharpening so dark greens never clip R/B to 0 (acid-lime halos)
+      const sa = lab[p3 + 1];
+      const sb = lab[p3 + 2];
+      if (!labInSrgbGamut(newL, sa, sb)) {
+        let lo = 0;
+        let hi = 1;
+        for (let step = 0; step < 5; step++) {
+          const mid = (lo + hi) * 0.5;
+          if (labInSrgbGamut(newL, sa * mid, sb * mid)) lo = mid;
+          else hi = mid;
+        }
+        lab[p3 + 1] = sa * lo;
+        lab[p3 + 2] = sb * lo;
+      }
     }
   }
 
