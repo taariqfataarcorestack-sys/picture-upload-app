@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0A0B0E">
+  <meta name="description" content="Picture Studio Optics Lab — interactive engineering explorer dissecting the iPhone computational photography pipeline, capture-mode routing, live pixel-math simulation, and custom architecture blueprint builder.">
+  <link rel="icon" href="data:,">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,700;12..96,800&family=DM+Sans:ital,opsz,wght@0,9..40,400;0,9..40,500;0,9..40,700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+  <title>Picture Studio — Optics Lab</title>
+  <link rel="stylesheet" href="/optics-lab/styles/base.css">
+  <link rel="stylesheet" href="/optics-lab/styles/layout.css">
+  <link rel="stylesheet" href="/optics-lab/styles/pipeline.css">
+  <link rel="stylesheet" href="/optics-lab/styles/routing.css">
+  <link rel="stylesheet" href="/optics-lab/styles/lab.css">
+  <link rel="stylesheet" href="/optics-lab/styles/blueprint.css">
+  <link rel="stylesheet" href="/optics-lab/styles/modals.css">
+  <link rel="prefetch" href="/" as="document">
+  <link rel="prefetch" href="/frontend.js" as="script">
+  <link rel="prefetch" href="/styles/base.css" as="style">
+  <link rel="prefetch" href="/styles/layout.css" as="style">
+  <link rel="prefetch" href="/styles/stage.css" as="style">
+  <style>@view-transition { navigation: auto; }</style>
+</head>
+<body>
+  <div class="ambient-stage" aria-hidden="true">
+    <div class="ambient-orb ambient-orb-amber"></div>
+    <div class="ambient-orb ambient-orb-slate"></div>
+  </div>
+
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a class="wordmark" href="/">Picture Studio</a>
+      <nav class="topbar-nav" aria-label="Primary navigation">
+        <a class="nav-tab" href="/">Studio</a>
+        <a class="nav-tab" href="/optics-lab/pipeline" data-route="pipeline">Pipeline Flow</a>
+        <a class="nav-tab" href="/optics-lab/routing" data-route="routing">Mode Routing</a>
+        <a class="nav-tab" href="/optics-lab/lab" data-route="lab">Live Lab</a>
+        <a class="nav-tab" href="/optics-lab/blueprint" data-route="blueprint">Blueprint</a>
+      </nav>
+      <button class="btn btn-primary" id="export-spec-btn" type="button">Export Spec</button>
+    </div>
+    <nav class="mobile-tabs" aria-label="Mobile navigation">
+      <a class="nav-tab" href="/">Studio</a>
+      <a class="nav-tab" href="/optics-lab/pipeline" data-route="pipeline">Pipeline Flow</a>
+      <a class="nav-tab" href="/optics-lab/routing" data-route="routing">Mode Routing</a>
+      <a class="nav-tab" href="/optics-lab/lab" data-route="lab">Live Lab</a>
+      <a class="nav-tab" href="/optics-lab/blueprint" data-route="blueprint">Blueprint</a>
+    </nav>
+  </header>
+
+  <main class="shell" id="app-root" aria-live="polite"></main>
+
+  <footer class="footer">
+    <span>Picture Studio · Optics Lab estimates derive from public imaging standards and computational photography literature</span>
+    <a href="/">← Back to Photo Enhancer</a>
+  </footer>
+
+  <dialog class="export-dialog" id="export-dialog" aria-labelledby="export-dialog-title">
+    <div class="export-head">
+      <h2 class="export-title" id="export-dialog-title">Export Custom Pipeline Specification</h2>
+      <button class="btn btn-ghost btn-sm" id="export-close-btn" type="button">Close</button>
+    </div>
+    <div class="export-toolbar">
+      <div class="filter-bar" style="margin:0;">
+        <button class="filter-btn" id="export-fmt-md" type="button" aria-pressed="true">Markdown Brief</button>
+        <button class="filter-btn" id="export-fmt-json" type="button" aria-pressed="false">JSON Spec</button>
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;">
+        <button class="btn btn-secondary btn-sm" id="export-copy-btn" type="button">Copy to Clipboard</button>
+        <button class="btn btn-primary btn-sm" id="export-download-btn" type="button">Download File</button>
+      </div>
+    </div>
+    <pre class="export-pre" id="export-preview"></pre>
+  </dialog>
+
+  <script type="module" src="/optics-lab/app.js"></script>
+</body>
+</html>

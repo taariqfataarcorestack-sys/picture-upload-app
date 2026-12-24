@@ -77,10 +77,11 @@ jobs:
         if: steps.cache-node-modules.outputs.cache-hit != 'true'
         run: npm install --legacy-peer-deps --no-audit --no-fund
 
-      - name: Build web assets and sync Android project
-        run: |
-          npm run build
-          npx cap sync android
+      - name: Build web assets
+        run: npm run build
+
+      - name: Sync Capacitor Android project
+        run: npx --no-install cap sync android
 
       - name: Build standalone debug APK
         working-directory: android
@@ -110,3 +111,15 @@ jobs:
           files: PictureStudio.apk
           make_latest: true
           prerelease: false
+
+      - name: Print npm debug log on failure
+        if: failure()
+        run: |
+          LOG_DIR="${HOME}/.npm/_logs"
+          if [ -d "$LOG_DIR" ]; then
+            LATEST_LOG="$(ls -1t "$LOG_DIR"/*-debug-*.log 2>/dev/null | head -n 1 || true)"
+            if [ -n "$LATEST_LOG" ]; then
+              echo "=== $LATEST_LOG ==="
+              cat "$LATEST_LOG"
+            fi
+          fi

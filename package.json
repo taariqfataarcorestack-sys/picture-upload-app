@@ -14,9 +14,15 @@
     "test": "node --test frontend/optics-lab/utils/pipeline.test.js"
   },
   "dependencies": {
+    "@capacitor/android": "^8",
+    "@capacitor/cli": "^8",
+    "@capacitor/core": "^8",
     "express": "^5.3.0",
     "multer": "^2.5.0",
     "onnxruntime-node": "^1.31.1",
     "sharp": "^0.35.6"
+  },
+  "devDependencies": {
+    "typescript": "^7.1.2"
   }
 }
