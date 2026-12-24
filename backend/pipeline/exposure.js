@@ -39,11 +39,10 @@ export async function runLowLightStage(origRgb, workingFloat, width, height, sce
     try {
       const wbBytes = rgbFloatToBytes(workingFloat, pixelCount);
       const res = await runRgbNetResized(ZERO_DCE_MODEL_PATH, wbBytes, width, height, 384, 16);
-      // Restrained curve lift: keeps moody rainy-night skies & dark coats velvety deep
-      const nightCap = scene.isIntentionalNight ? 0.15 : 0.28;
-      const dceBlend = clamp(scene.lowLightNeed * 0.20 * strength, 0, nightCap);
+      const nightCap = scene.isIntentionalNight ? 0.28 : 0.38;
+      const dceBlend = clamp(scene.lowLightNeed * 0.34 * strength, 0, nightCap);
       await applyResidualAtFullRes(workingFloat, width, height, res, dceBlend, {
-        anchorExposure: scene.isIntentionalNight ? 0.42 : 0.15,
+        anchorExposure: scene.isIntentionalNight ? 0.22 : 0.05,
         protectSaturated: true,
       });
     } catch (error) {
@@ -52,22 +51,34 @@ export async function runLowLightStage(origRgb, workingFloat, width, height, sce
   }
 }
 
-export async function denoiseChromaFirst(rgbFloat, width, height, scene, notify) {
+export async function denoiseChromaFirst(rgbFloat, width, height, scene, notify, options = null) {
   notify("denoise", "running", 0);
   const pixelCount = width * height;
   const lab = rgbFloatToLab(rgbFloat, pixelCount);
+  const style = options?.style || "auto";
+  const userClean = (options?.adjustments?.clean || 0) / 100;
+  const styleCleanMult = style === "night" ? 1.24 : style === "portrait" ? 1.12 : style === "crisp" ? 0.85 : 1.0;
+  const cleanScale = clamp(styleCleanMult * (1 + userClean * 0.72), 0.15, 1.85);
 
   const startsY = tileStarts(height);
   const startsX = tileStarts(width);
   const totalTiles = startsY.length * startsX.length;
 
+  const accL = new Float32Array(pixelCount);
   const accA = new Float32Array(pixelCount);
   const accB = new Float32Array(pixelCount);
+  const localStd = new Float32Array(pixelCount);
   const wSum = new Float32Array(pixelCount);
 
-  const cSigma = clamp(2.6 + scene.noiseLevel * 1.15, 2.6, 9.2);
+  const cSigma = clamp((2.8 + scene.noiseLevel * 1.15) * (0.7 + 0.3 * cleanScale), 2.0, 12.5);
   const cDenom = 2 * cSigma * cSigma;
-  const chromaBlend = clamp(0.18 + scene.noiseLevel * 0.075, 0.18, 0.72);
+  const chromaBlend = clamp((0.24 + scene.noiseLevel * 0.08) * cleanScale, 0.12, 0.90);
+
+  // Edge-preserving bilateral luma denoise: cleans grain & JPEG blocks in flat skies,
+  // skin, and lifted night shadows while strictly locking sharp textures and edges.
+  const lSigma = clamp((1.75 + scene.noiseLevel * 0.68) * (0.65 + 0.35 * cleanScale), 1.3, 6.8);
+  const lDenom = 2 * lSigma * lSigma;
+  const lumaBaseBlend = clamp((0.18 + scene.noiseLevel * 0.072) * cleanScale, 0.08, 0.78);
 
   let tileNumber = 0;
   for (const sy of startsY) {
@@ -81,12 +92,16 @@ export async function denoiseChromaFirst(rgbFloat, width, height, scene, notify)
         const y = sy + ty;
         const yPrev = y > 0 ? y - 1 : 0;
         const yNext = y < height - 1 ? y + 1 : height - 1;
+        const yPrev2 = y > 1 ? y - 2 : 0;
+        const yNext2 = y < height - 2 ? y + 2 : height - 1;
         const rowOff = ty * tileW;
 
         for (let tx = 0; tx < tileW; tx++) {
           const x = sx + tx;
           const xPrev = x > 0 ? x - 1 : 0;
           const xNext = x < width - 1 ? x + 1 : width - 1;
+          const xPrev2 = x > 1 ? x - 2 : 0;
+          const xNext2 = x < width - 2 ? x + 2 : width - 1;
 
           const p = y * width + x;
           const idx = p * 3;
@@ -94,32 +109,56 @@ export async function denoiseChromaFirst(rgbFloat, width, height, scene, notify)
           const ca = lab[idx + 1];
           const cb = lab[idx + 2];
 
+          let sL = cL;
           let sA = ca;
           let sB = cb;
+          let wL = 1.0;
           let wC = 1.0;
+          let sumL = cL;
+          let sumL2 = cL * cL;
+          let nCnt = 1;
 
-          const addNeighbor = (ni, sp) => {
-            const dL = lab[ni] - cL;
+          const addNeighbor = (ni, sp, countForVar = false) => {
+            const nL = lab[ni];
+            const dL = nL - cL;
             const dA = lab[ni + 1] - ca;
             const dB = lab[ni + 2] - cb;
             const wc = sp * Math.exp(-(dL * dL * 0.25 + dA * dA + dB * dB) / cDenom);
+            const wl = sp * Math.exp(-(dL * dL) / lDenom);
+            sL += nL * wl;
             sA += lab[ni + 1] * wc;
             sB += lab[ni + 2] * wc;
+            wL += wl;
             wC += wc;
+            if (countForVar) {
+              sumL += nL;
+              sumL2 += nL * nL;
+              nCnt++;
+            }
           };
 
-          addNeighbor((yPrev * width + x) * 3, 0.65);
-          addNeighbor((yNext * width + x) * 3, 0.65);
-          addNeighbor((y * width + xPrev) * 3, 0.65);
-          addNeighbor((y * width + xNext) * 3, 0.65);
-          addNeighbor((yPrev * width + xPrev) * 3, 0.4);
-          addNeighbor((yPrev * width + xNext) * 3, 0.4);
-          addNeighbor((yNext * width + xPrev) * 3, 0.4);
-          addNeighbor((yNext * width + xNext) * 3, 0.4);
+          addNeighbor((yPrev * width + x) * 3, 0.72, true);
+          addNeighbor((yNext * width + x) * 3, 0.72, true);
+          addNeighbor((y * width + xPrev) * 3, 0.72, true);
+          addNeighbor((y * width + xNext) * 3, 0.72, true);
+          addNeighbor((yPrev * width + xPrev) * 3, 0.45, true);
+          addNeighbor((yPrev * width + xNext) * 3, 0.45, true);
+          addNeighbor((yNext * width + xPrev) * 3, 0.45, true);
+          addNeighbor((yNext * width + xNext) * 3, 0.45, true);
+          if (scene.noiseLevel > 2.2 || cL < 38 || userClean > 0.25) {
+            addNeighbor((yPrev2 * width + x) * 3, 0.28, false);
+            addNeighbor((yNext2 * width + x) * 3, 0.28, false);
+            addNeighbor((y * width + xPrev2) * 3, 0.28, false);
+            addNeighbor((y * width + xNext2) * 3, 0.28, false);
+          }
 
+          const meanN = sumL / nCnt;
+          const stdN = Math.sqrt(Math.max(0, sumL2 / nCnt - meanN * meanN));
           const tw = tileWeights[rowOff + tx];
+          accL[p] += (sL / wL) * tw;
           accA[p] += (sA / wC) * tw;
           accB[p] += (sB / wC) * tw;
+          localStd[p] += stdN * tw;
           wSum[p] += tw;
         }
       }
@@ -131,11 +170,22 @@ export async function denoiseChromaFirst(rgbFloat, width, height, scene, notify)
     }
   }
 
+  // Tight variance thresholds: protect crisp freckles, fur, hair & stone while deeply cleaning flat noise
+  const texLo = clamp(1.65 + scene.noiseLevel * 0.45, 1.65, 5.2);
+  const texHi = texLo * 2.15;
+
   for (let i = 0; i < pixelCount; i++) {
     const w = wSum[i] > 0 ? wSum[i] : 1;
     const idx = i * 3;
-    const shadowBoost = 1 + 0.3 * (1 - smoothstep(10, 42, lab[idx]));
-    const cb = clamp(chromaBlend * shadowBoost, 0.25, 0.82);
+    const shadowBoost = 1 + 0.42 * (1 - smoothstep(10, 48, lab[idx]));
+    const cb = clamp(chromaBlend * shadowBoost, 0.14, 0.90);
+    const lb = clamp(lumaBaseBlend * (1 + 0.36 * (1 - smoothstep(14, 52, lab[idx]))), 0.08, 0.84);
+    const cleanL = accL[i] / w;
+    const stdL = localStd[i] / w;
+    const edgeProtect = 1 - smoothstep(lSigma * 0.45, lSigma * 1.25, Math.abs(cleanL - lab[idx]));
+    const textureProtect = 1 - smoothstep(texLo, texHi, stdL) * 0.88;
+    const lMix = lb * edgeProtect * textureProtect;
+    lab[idx] = lab[idx] * (1 - lMix) + cleanL * lMix;
     lab[idx + 1] = lab[idx + 1] * (1 - cb) + (accA[i] / w) * cb;
     lab[idx + 2] = lab[idx + 2] * (1 - cb) + (accB[i] / w) * cb;
   }
@@ -168,13 +218,12 @@ export async function runRetinexformerStage(workingFloat, width, height, scene, 
       RETINEX_BORDER_PAD,
     );
 
-    // Dark underexposed photos get substantial shadow lift; intentional night/neon scenes keep deep blacks.
-    // Well-exposed/bright photos anchor excessive lift gently so midtones never go darker.
-    const wellExposed = smoothstep(80, 114, scene.p50);
-    const anchorExposure = scene.isIntentionalNight ? 0.68 : wellExposed * 0.76;
-    const satSceneFactor = 1 - smoothstep(40, 82, scene.meanChroma) * 0.42;
-    const expBlendFactor = scene.isIntentionalNight ? 0.56 : 1 - wellExposed * 0.30;
-    const blend = clamp(strength * 0.64 * satSceneFactor * expBlendFactor, 0.20, 0.70);
+    // Dark underexposed photos get strong shadow lift; well-exposed photos keep natural brightness.
+    const wellExposed = smoothstep(88, 122, scene.p50);
+    const anchorExposure = scene.isIntentionalNight ? 0.34 : wellExposed * 0.48;
+    const satSceneFactor = 1 - smoothstep(42, 84, scene.meanChroma) * 0.46;
+    const expBlendFactor = scene.isIntentionalNight ? 0.72 : 1 - wellExposed * 0.28;
+    const blend = clamp(strength * 0.62 * satSceneFactor * expBlendFactor, 0.18, 0.72);
 
     await applyResidualAtFullRes(workingFloat, width, height, res, blend, {
       anchorExposure,

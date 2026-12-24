@@ -145,7 +145,7 @@ let warmupRunning = false;
 let warmupDone = false;
 
 function buildEnhanceHeaders(result, requestId, cacheState = "MISS") {
-  return {
+  const headers = {
     "Content-Type": "image/jpeg",
     "X-Cache": cacheState,
     "X-Image-Width": String(result.width),
@@ -162,9 +162,15 @@ function buildEnhanceHeaders(result, requestId, cacheState = "MISS") {
     "X-Detail-Boost-Applied": result.detailBoostApplied ? "true" : "false",
     "X-Scene-Profile": result.sceneProfile,
     "X-Profile-Label": result.profileLabel,
+    "X-Style-Profile": result.style || "auto",
+    "X-Style-Label": result.styleLabel || "Auto HDR",
     "X-Upscale-Decision": result.upscaleDecision,
     "X-Auto-Summary": result.autoSummary,
   };
+  if (result.metrics) {
+    headers["X-Image-Metrics"] = JSON.stringify(result.metrics);
+  }
+  return headers;
 }
 
 async function ensureLabThumb(scene) {
@@ -490,6 +496,21 @@ app.post("/api/enhance", (req, res) => {
       return res.status(415).json({ detail: "Choose a supported image file." });
     }
 
+    let rawOptions = {};
+    if (typeof req.body?.style === "string" && req.body.style.length <= 32) {
+      rawOptions.style = req.body.style;
+    }
+    if (typeof req.body?.adjustments === "string" && req.body.adjustments.length <= 512) {
+      try {
+        const parsed = JSON.parse(req.body.adjustments);
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+          rawOptions.adjustments = parsed;
+        }
+      } catch {
+        // Ignore malformed adjustments JSON and safely keep neutral defaults
+      }
+    }
+
     try {
       const result = await runInProcessingSlot(
         async () => {
@@ -500,6 +521,7 @@ app.post("/api/enhance", (req, res) => {
             (stage, status, percent = null) => {
               updateProgress(requestId, { stage, status, percent });
             },
+            rawOptions,
           );
         },
         { isBackground: false },

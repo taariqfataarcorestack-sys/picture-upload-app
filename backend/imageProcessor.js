@@ -13,8 +13,9 @@ import { analyzeScene } from "./pipeline/analyze.js";
 import { runLowLightStage, denoiseChromaFirst, runRetinexformerStage } from "./pipeline/exposure.js";
 import { applyLocalLaplacianToneMap } from "./pipeline/toneMap.js";
 import { buildSceneAndSkinMasks } from "./pipeline/masks.js";
-import { computeTargetDimensions, runDetailRestoreStage } from "./pipeline/detail.js";
+import { computeTargetDimensions, runDetailRestoreStage, runOpticalSuperRes } from "./pipeline/detail.js";
 import { finishLabAndDither } from "./pipeline/finish.js";
+import { normalizeEnhanceOptions, applyDehazeAndDefringe, computeImageMetrics } from "./pipeline/dehaze.js";
 
 export {
   MAX_IMAGE_PIXELS,
@@ -109,10 +110,11 @@ async function decodeUploadedImage(imageBytes) {
 /**
  * Runs the autonomous six-stage local neural photo enhancement pipeline in memory.
  */
-export async function enhanceImage(imageBytes, requestId = "unknown", progressCallback = null) {
+export async function enhanceImage(imageBytes, requestId = "unknown", progressCallback = null, rawOptions = null) {
   const notify = (stage, status, percent = null) => {
     if (progressCallback) progressCallback(stage, status, percent);
   };
+  const options = normalizeEnhanceOptions(rawOptions || {});
 
   const { origRgb, alpha, width, height, pixelCount } = await decodeUploadedImage(imageBytes);
   const scene = analyzeScene(origRgb, width, height);
@@ -120,22 +122,19 @@ export async function enhanceImage(imageBytes, requestId = "unknown", progressCa
   const { targetW, targetH } = computeTargetDimensions(width, height, scene.autoOutputScale);
   const workingFloat = new Float32Array(pixelCount * 3);
 
-  // Stage 1: Scene diagnosis, illuminant-intent WB & Zero-DCE++ (dark scenes only)
   notify("exposure", "running", 0);
   await yieldEventLoop();
   await runLowLightStage(origRgb, workingFloat, width, height, scene, strength, requestId);
+  const dehazeInfo = applyDehazeAndDefringe(workingFloat, width, height, scene, options);
   notify("exposure", "done", 100);
   await yieldEventLoop();
 
-  // Stage 2: Chroma-first edge-preserving denoise
-  const cleanFloat = await denoiseChromaFirst(workingFloat, width, height, scene, notify);
+  const cleanFloat = await denoiseChromaFirst(workingFloat, width, height, scene, notify, options);
 
-  // Stage 3a: Retinexformer FiveK exposure-anchored residual transfer
   notify("retinex", "running", 0);
   await yieldEventLoop();
   await runRetinexformerStage(cleanFloat, width, height, scene, strength, requestId);
 
-  // Stage 4: SegFormer ADE20K masks before tone mapping for semantic relighting
   notify("masks", "running", 0);
   await yieldEventLoop();
   let { skyMask, personMask, skinMask, foliageMask, skinColorMask, sceneStats } =
@@ -150,11 +149,11 @@ export async function enhanceImage(imageBytes, requestId = "unknown", progressCa
   notify("masks", "done", 100);
   await yieldEventLoop();
 
-  // Stage 3b: Linear-light dual-scale ratio tone mapping + semantic backlit relighting
   applyLocalLaplacianToneMap(cleanFloat, width, height, scene, strength, {
     skyMask,
     personMask,
     sceneStats,
+    options,
   });
   notify("retinex", "done", 100);
   await yieldEventLoop();
@@ -169,14 +168,24 @@ export async function enhanceImage(imageBytes, requestId = "unknown", progressCa
   let outAlpha = alpha;
 
   if (scene.autoDetailBoost) {
-    const restored = await runDetailRestoreStage(
-      cleanFloat, skinMask, width, height, targetW, targetH, strength, notify, requestId,
-    );
+    const canTryEsrgan = getModelAvailability().realEsrgan;
+    const restored = canTryEsrgan
+      ? await runDetailRestoreStage(
+          cleanFloat, skinMask, width, height, targetW, targetH, strength, notify, requestId,
+        )
+      : null;
     if (restored) {
       detailBoostApplied = true;
       finalFloat = restored;
       outWidth = targetW;
       outHeight = targetH;
+    } else if (scene.autoOutputScale === "2x") {
+      if (canTryEsrgan) markModelUnavailable(DETAIL_MODEL_PATH);
+      finalFloat = await runOpticalSuperRes(cleanFloat, width, height, targetW, targetH, notify);
+      detailBoostApplied = true;
+      outWidth = targetW;
+      outHeight = targetH;
+      scene.upscaleDecision = "Auto 2x Optical Super-Res (low-res input)";
     } else {
       markModelUnavailable(DETAIL_MODEL_PATH);
       scene.autoOutputScale = "1x";
@@ -216,7 +225,7 @@ export async function enhanceImage(imageBytes, requestId = "unknown", progressCa
   await yieldEventLoop();
   const enhancedRgba = finishLabAndDither(
     finalFloat, outAlpha, skyMask, personMask, skinMask, foliageMask, skinColorMask,
-    outWidth, outHeight, scene, strength, detailBoostApplied,
+    outWidth, outHeight, scene, strength, detailBoostApplied, options,
   );
   notify("finish", "done", 100);
 
@@ -241,15 +250,24 @@ export async function enhanceImage(imageBytes, requestId = "unknown", progressCa
           .toBuffer()
       : enhancedRgba;
 
+  const compareRgb = new Uint8Array(pixelCount * 3);
   let diffSum = 0;
   let changedPixels = 0;
   for (let i = 0; i < pixelCount; i++) {
-    const d0 = Math.abs(compareRgba[i * 4] - origRgb[i * 3]);
-    const d1 = Math.abs(compareRgba[i * 4 + 1] - origRgb[i * 3 + 1]);
-    const d2 = Math.abs(compareRgba[i * 4 + 2] - origRgb[i * 3 + 2]);
+    const r = compareRgba[i * 4];
+    const g = compareRgba[i * 4 + 1];
+    const b = compareRgba[i * 4 + 2];
+    compareRgb[i * 3] = r;
+    compareRgb[i * 3 + 1] = g;
+    compareRgb[i * 3 + 2] = b;
+    const d0 = Math.abs(r - origRgb[i * 3]);
+    const d1 = Math.abs(g - origRgb[i * 3 + 1]);
+    const d2 = Math.abs(b - origRgb[i * 3 + 2]);
     diffSum += d0 + d1 + d2;
     if (d0 > 2 || d1 > 2 || d2 > 2) changedPixels++;
   }
+
+  const metrics = computeImageMetrics(origRgb, compareRgb, width, height);
 
   const jpegBuffer = await sharp(whiteCompositedRgb, {
     raw: { width: outWidth, height: outHeight, channels: 3 },
@@ -259,8 +277,8 @@ export async function enhanceImage(imageBytes, requestId = "unknown", progressCa
 
   const summaryParts = [
     scene.profileLabel,
-    scene.ambientWarmthPreserved ? "Ambient WB kept" : "Neutral WB",
-    "Local Laplacian + AgX OkLab",
+    options.style !== "auto" ? options.styleLabel : scene.ambientWarmthPreserved ? "Ambient WB kept" : "Neutral WB",
+    dehazeInfo.dehazeApplied ? "Dehaze + Guided LTM + PSF" : "Guided LTM + PSF + AgX",
     scene.autoOutputScale !== "1x" && detailBoostApplied
       ? "Auto 2x restored"
       : detailBoostApplied
@@ -281,7 +299,12 @@ export async function enhanceImage(imageBytes, requestId = "unknown", progressCa
     detailBoostApplied,
     sceneProfile: scene.sceneProfile,
     profileLabel: scene.profileLabel,
+    style: options.style,
+    styleLabel: options.styleLabel,
+    dehazeApplied: dehazeInfo.dehazeApplied,
+    defringedPixels: dehazeInfo.defringedPixels,
     upscaleDecision: scene.upscaleDecision,
     autoSummary: summaryParts.join(" | "),
+    metrics,
   };
 }

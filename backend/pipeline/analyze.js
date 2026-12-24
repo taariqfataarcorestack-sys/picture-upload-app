@@ -117,36 +117,37 @@ export function analyzeScene(rgb, width, height) {
   const crushedPct = crushedCount / Math.max(1, total);
   const meanLinear = linSum / Math.max(1, total);
 
-  // Illuminant-intent white balance: neutralizes green/magenta cast while preserving
-  // authentic golden-hour or warm tungsten atmosphere.
+  // Illuminant-intent white balance: neutralizes unnatural green/magenta & strong cool/warm casts
+  // while keeping authentic golden-hour warmth intact.
   let wbGains = [1, 1, 1];
   let ambientWarmthPreserved = false;
-  if (neutralCount > Math.max(120, total * 0.08)) {
+  if (neutralCount > Math.max(120, total * 0.06)) {
     const avgR = neutralR / neutralCount;
     const avgG = neutralG / neutralCount;
     const avgB = neutralB / neutralCount;
     const gray = (avgR + avgG + avgB) / 3;
-    const isWarmScene = warmBias > 8 || avgR > avgB * 1.08;
+    const isWarmScene = warmBias > 12 || avgR > avgB * 1.10;
     ambientWarmthPreserved = isWarmScene;
-    const rbBlend = isWarmScene ? 0.12 : 0.24; // keep natural amber warmth intact
-    const gBlend = 0.30; // clean subtle fluorescent green/magenta tint
+    const rbBlend = isWarmScene ? 0.14 : 0.34; // clean flat casts without killing golden hour
+    const gBlend = 0.42; // neutralize fluorescent green/magenta tint accurately
     wbGains = [
-      clamp(1 + (gray / Math.max(1, avgR) - 1) * rbBlend, 0.96, 1.05),
-      clamp(1 + (gray / Math.max(1, avgG) - 1) * gBlend, 0.96, 1.04),
-      clamp(1 + (gray / Math.max(1, avgB) - 1) * rbBlend, 0.95, 1.05),
+      clamp(1 + (gray / Math.max(1, avgR) - 1) * rbBlend, 0.94, 1.07),
+      clamp(1 + (gray / Math.max(1, avgG) - 1) * gBlend, 0.94, 1.06),
+      clamp(1 + (gray / Math.max(1, avgB) - 1) * rbBlend, 0.94, 1.08),
     ];
   }
 
-  // Distinguish intentional moody night scenes (bright practical lights/neon + deep shadows)
-  // from genuinely flat underexposed scenes so night skies never wash out to daylight gray.
-  const isIntentionalNight = p50 < 68 && p98 > 145;
+  // Distinguish intentional moody night scenes from genuinely underexposed photos,
+  // while still lifting shadow readability cleanly like Smart HDR / Night Mode.
+  const isIntentionalNight = p50 < 62 && p98 > 165;
   const lowLightNeed =
-    p50 < 82
-      ? clamp(((82 - p50) / 56) * (isIntentionalNight ? 0.56 : 1.0), 0, isIntentionalNight ? 0.48 : 1.0)
+    p50 < 92
+      ? clamp(((92 - p50) / 62) * (isIntentionalNight ? 0.78 : 1.0), 0, isIntentionalNight ? 0.76 : 1.0)
       : 0;
-  const highlightNeed = clamp(clippedPct * 4.5 + (p98 > 236 ? (p98 - 236) / 28 : 0), 0, 1);
-  const vibranceNeed = clamp(1 - (meanChroma - 20) / 40, 0.0, 0.65);
-  const sharpenNeed = clamp(1 - (avgGrad - 5) / 26, 0.32, 0.95);
+  const highlightNeed = clamp(clippedPct * 4.0 + (p98 > 240 ? (p98 - 240) / 24 : 0), 0, 1);
+  // Only add vibrance when the photo actually lacks saturation — never oversaturate vivid subjects.
+  const vibranceNeed = clamp((38 - meanChroma) / 28, 0.0, 0.55);
+  const sharpenNeed = clamp(1 - (avgGrad - 6) / 26, 0.28, 0.92);
   const p25 = percentile(0.25);
   const p75 = percentile(0.75);
   const longSide = Math.max(width, height);
@@ -157,10 +158,10 @@ export function analyzeScene(rgb, width, height) {
   if (lowLightNeed > 0.22 || p50 < 72) {
     sceneProfile = neonPct > 0.008 || isIntentionalNight ? "low_light_neon" : "low_light_night";
     profileLabel = neonPct > 0.008 ? "Night Neon" : "Low-Light Scene";
-  } else if (p98 > 235 && p10 < 34 && (p90 - p10) > 155) {
+  } else if (p98 > 235 && p10 < 38 && (p90 - p10) > 150) {
     sceneProfile = "high_contrast_hdr";
     profileLabel = "High-Contrast HDR";
-  } else if (meanChroma > 50) {
+  } else if (meanChroma > 48) {
     sceneProfile = "vivid_subject";
     profileLabel = "Vivid Color Scene";
   } else if (p50 > 156 && crushedPct < 0.02) {
@@ -168,24 +169,26 @@ export function analyzeScene(rgb, width, height) {
     profileLabel = "Bright Daylight";
   }
 
-  // Dynamic enhancement strength calibrated per scene for crisp medium-format depth
-  // without chalky highlights, darkened midtones, or waxy smoothing.
-  let autoStrength = 0.80;
-  if (sceneProfile === "low_light_night" || sceneProfile === "low_light_neon") autoStrength = 0.74;
-  else if (sceneProfile === "high_contrast_hdr") autoStrength = 0.86;
-  else if (sceneProfile === "vivid_subject") autoStrength = 0.72;
-  else if (sceneProfile === "high_key_daylight") autoStrength = 0.66;
+  // Dynamic enhancement strength calibrated per scene for crisp Smart HDR naturalness
+  let autoStrength = 0.78;
+  if (sceneProfile === "low_light_night" || sceneProfile === "low_light_neon") autoStrength = 0.88;
+  else if (sceneProfile === "high_contrast_hdr") autoStrength = 0.84;
+  else if (sceneProfile === "vivid_subject") autoStrength = 0.62;
+  else if (sceneProfile === "high_key_daylight") autoStrength = 0.62;
 
-  // Automatic Real-ESRGAN resolution & detail restoration policy:
-  // Only upscale genuinely small images (<= 900px) when the model is verified healthy.
+  // Automatic resolution & detail restoration policy:
+  // Upscale genuinely small images (<= 900px) using Real-ESRGAN when healthy,
+  // or clean edge-directed Optical 2x Super-Res fallback when ESRGAN is unavailable.
   const canUseEsrgan = getModelAvailability().realEsrgan && fs.existsSync(DETAIL_MODEL_PATH);
   let autoOutputScale = "1x";
   let autoDetailBoost = false;
   let upscaleDecision = "Native optical resolution preserved";
-  if (canUseEsrgan && longSide <= 900 && width * height * 4 <= MAX_IMAGE_PIXELS) {
+  if (longSide <= 900 && width * height * 4 <= MAX_IMAGE_PIXELS) {
     autoOutputScale = "2x";
     autoDetailBoost = true;
-    upscaleDecision = "Auto 2x Real-ESRGAN restoration (low-res input)";
+    upscaleDecision = canUseEsrgan
+      ? "Auto 2x Real-ESRGAN restoration (low-res input)"
+      : "Auto 2x Optical Super-Res (low-res input)";
   } else if (canUseEsrgan && avgGrad < 6.5 && p99Grad < 24 && longSide <= 1600) {
     autoOutputScale = "1x";
     autoDetailBoost = true;

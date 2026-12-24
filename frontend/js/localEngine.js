@@ -25,6 +25,26 @@ const smoothstep = (e0, e1, x) => {
   return t * t * (3 - 2 * t);
 };
 
+const SRGB_TO_LIN = new Float32Array(256);
+for (let i = 0; i < 256; i++) {
+  const c = i / 255;
+  SRGB_TO_LIN[i] = c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+}
+const LIN_TO_SRGB_SIZE = 4096;
+const LIN_TO_SRGB = new Float32Array(LIN_TO_SRGB_SIZE);
+for (let i = 0; i < LIN_TO_SRGB_SIZE; i++) {
+  const c = i / (LIN_TO_SRGB_SIZE - 1);
+  LIN_TO_SRGB[i] = c <= 0.0031308 ? c * 12.92 : 1.055 * Math.pow(c, 1 / 2.4) - 0.055;
+}
+const srgbToLin = (v) => (v <= 0 ? 0 : v >= 1 ? 1 : Math.pow((v + 0.055) / 1.055, 2.4) * (v > 0.04045 ? 1 : 0) + (v / 12.92) * (v <= 0.04045 ? 1 : 0));
+const linToSrgb = (v) => (v <= 0 ? 0 : v >= 1 ? 1 : LIN_TO_SRGB[(v * (LIN_TO_SRGB_SIZE - 1) + 0.5) | 0]);
+const rollOffHighlight = (x, knee, strength) => {
+  if (x <= knee) return x;
+  const span = 1 - knee;
+  const t = (x - knee) / span;
+  return knee + span * (t / (1 + strength * t));
+};
+
 const yieldFrame = () => new Promise((resolve) => setTimeout(resolve, 16));
 
 function buildProgressPayload(stepStates, state = "processing") {
@@ -73,6 +93,33 @@ function boxBlurChannel(src, width, height, radius) {
     }
   }
   return dst;
+}
+
+function guidedFilterGray(src, guide, width, height, radius, eps) {
+  const n = width * height;
+  const r = Math.max(1, Math.min(36, Math.round(radius)));
+  const ii = new Float32Array(n);
+  const ip = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    ii[i] = guide[i] * guide[i];
+    ip[i] = guide[i] * src[i];
+  }
+  const meanI = boxBlurChannel(guide, width, height, r);
+  const meanP = boxBlurChannel(src, width, height, r);
+  const corrI = boxBlurChannel(ii, width, height, r);
+  const corrIP = boxBlurChannel(ip, width, height, r);
+  for (let i = 0; i < n; i++) {
+    const varI = Math.max(0, corrI[i] - meanI[i] * meanI[i]);
+    const covIP = corrIP[i] - meanI[i] * meanP[i];
+    const a = covIP / (varI + eps);
+    ii[i] = a;
+    ip[i] = meanP[i] - a * meanI[i];
+  }
+  const meanA = boxBlurChannel(ii, width, height, r);
+  const meanB = boxBlurChannel(ip, width, height, r);
+  const out = new Float32Array(n);
+  for (let i = 0; i < n; i++) out[i] = meanA[i] * guide[i] + meanB[i];
+  return out;
 }
 
 function analyzeSceneBytes(rgb, width, height) {
@@ -175,9 +222,10 @@ function analyzeSceneBytes(rgb, width, height) {
     ];
   }
 
-  const lowLightNeed = p50 < 88 ? clamp((88 - p50) / 56, 0, 1) : 0;
-  const sharpenNeed = clamp(1 - (avgGrad - 6) / 22, 0.18, 0.88);
-  const vibranceNeed = clamp(1 - (meanChroma - 22) / 52, 0.12, 0.85);
+  const isNight = p50 < 62 && p98 > 165;
+  const lowLightNeed = p50 < 92 ? clamp(((92 - p50) / 62) * (isNight ? 0.8 : 1), 0, 1) : 0;
+  const sharpenNeed = clamp(1 - (avgGrad - 6) / 24, 0.24, 0.90);
+  const vibranceNeed = clamp((38 - meanChroma) / 28, 0.0, 0.45);
   const softImage = avgGrad < 12.5;
 
   let sceneProfile = "balanced_scene";
@@ -262,7 +310,12 @@ function canvasToJpegBlob(canvas, quality = 0.96) {
  * Pure JavaScript 6-stage on-device computational photography pipeline.
  * Runs fully offline inside the standalone Android APK (and as browser fallback).
  */
-export async function enhanceImageLocally(fileOrBlob, onProgress = null, { maxSide = 2048 } = {}) {
+export async function enhanceImageLocally(fileOrBlob, onProgress = null, { maxSide = 2560, style = "auto", adjustments = null } = {}) {
+  const safeAdj = adjustments && typeof adjustments === "object" ? adjustments : {};
+  const userClean = clamp(Number(safeAdj.clean) || 0, -100, 100) / 100;
+  const userSharp = clamp(Number(safeAdj.sharpness) || 0, -100, 100) / 100;
+  const userShadows = clamp(Number(safeAdj.shadows) || 0, -100, 100) / 100;
+  const userVib = clamp(Number(safeAdj.vibrance) || 0, -100, 100) / 100;
   const stepStates = {};
   for (const s of PROCESSING_STEPS) stepStates[s.id] = { status: "pending", progress: 0 };
   const emit = (stage, status, progress, overallState = "processing") => {
@@ -330,7 +383,8 @@ export async function enhanceImageLocally(fileOrBlob, onProgress = null, { maxSi
     cb[i] = b - y;
     cr[i] = r - y;
   }
-  const denoiseStrength = clamp(scene.noiseLevel / 14, 0.12, 0.82);
+  const styleCleanMult = style === "night" ? 1.24 : style === "portrait" ? 1.12 : style === "crisp" ? 0.85 : 1.0;
+  const denoiseStrength = clamp((scene.noiseLevel / 14) * styleCleanMult * (1 + userClean * 0.7), 0.08, 0.88);
   const cbSmooth = boxBlurChannel(cb, width, height, denoiseStrength > 0.4 ? 2 : 1);
   const crSmooth = boxBlurChannel(cr, width, height, denoiseStrength > 0.4 ? 2 : 1);
   const fineLuma = boxBlurChannel(luma, width, height, 1);
@@ -339,8 +393,8 @@ export async function enhanceImageLocally(fileOrBlob, onProgress = null, { maxSi
     const d = i * 3;
     const y0 = luma[i];
     const diff = Math.abs(y0 - fineLuma[i]);
-    const flatMask = 1 - smoothstep(0.015, 0.085, diff);
-    const y = y0 + (fineLuma[i] - y0) * flatMask * denoiseStrength * 0.28;
+    const flatMask = 1 - smoothstep(0.010, 0.055, diff);
+    const y = y0 + (fineLuma[i] - y0) * flatMask * denoiseStrength * 0.24;
     const nCb = cb[i] + (cbSmooth[i] - cb[i]) * (0.45 * denoiseStrength + 0.25 * flatMask);
     const nCr = cr[i] + (crSmooth[i] - cr[i]) * (0.45 * denoiseStrength + 0.25 * flatMask);
     work[d] = clamp01(y + nCr);
@@ -350,11 +404,27 @@ export async function enhanceImageLocally(fileOrBlob, onProgress = null, { maxSi
   }
   emit("denoise", "done", 100);
 
-  // Stage 3: Dual-scale local contrast & filmic shadow/highlight tone mapping
+  // Stage 3: True linear-light Guided Filter Local Tone Mapping (zero edge halos)
   emit("retinex", "running", 35);
   await yieldFrame();
-  const coarseRadius = Math.max(4, Math.round(Math.min(width, height) / 42));
-  const coarseLuma = boxBlurChannel(luma, width, height, coarseRadius);
+  const linR = new Float32Array(pixelCount);
+  const linG = new Float32Array(pixelCount);
+  const linB = new Float32Array(pixelCount);
+  const linLum = new Float32Array(pixelCount);
+  for (let i = 0; i < pixelCount; i++) {
+    const d = i * 3;
+    const r = srgbToLin(work[d]);
+    const g = srgbToLin(work[d + 1]);
+    const b = srgbToLin(work[d + 2]);
+    linR[i] = r;
+    linG[i] = g;
+    linB[i] = b;
+    linLum[i] = r * 0.2126 + g * 0.7152 + b * 0.0722;
+  }
+  const coarseRadius = Math.max(4, Math.min(24, Math.round(Math.min(width, height) / 48)));
+  const fineRadius = Math.max(2, Math.min(7, Math.round(Math.min(width, height) / 160)));
+  const macroBase = guidedFilterGray(linLum, linLum, width, height, coarseRadius, 0.032);
+  const microBase = guidedFilterGray(linLum, linLum, width, height, fineRadius, 0.012);
   emit("retinex", "done", 100);
 
   // Stage 4: Fast heuristic semantic masks (sky, skin, foliage)
@@ -379,7 +449,7 @@ export async function enhanceImageLocally(fileOrBlob, onProgress = null, { maxSi
       const cbb = 0.5 - 0.168736 * r - 0.331264 * g + 0.5 * b;
       const crr = 0.5 + 0.5 * r - 0.418688 * g - 0.081312 * b;
       const sk =
-        smoothstep(0.16, 0.28, yy) *
+        smoothstep(0.14, 0.26, yy) *
         (1 - smoothstep(0.86, 0.96, yy)) *
         smoothstep(0.28, 0.35, cbb) *
         (1 - smoothstep(0.46, 0.52, cbb)) *
@@ -389,7 +459,7 @@ export async function enhanceImageLocally(fileOrBlob, onProgress = null, { maxSi
 
       const sky =
         (1 - smoothstep(0.48, 0.78, vNorm)) *
-        smoothstep(0.48, 0.72, lum) *
+        smoothstep(0.52, 0.76, lum) *
         smoothstep(-0.04, 0.14, b - r * 0.92);
       skyMask[i] = sky;
       if (sky > 0.35) skyCount++;
@@ -412,23 +482,36 @@ export async function enhanceImageLocally(fileOrBlob, onProgress = null, { maxSi
   }
   emit("masks", "done", 100);
 
-  // Stage 5: Detail gating (adaptive edge-aware sharpening for soft inputs)
+  // Stage 5: Detail gating (adaptive edge-aware sharpening)
   emit("detail", "running", 50);
   await yieldFrame();
   const detailBoostApplied = scene.softImage;
-  const detailGain = detailBoostApplied ? 0.85 : 0.42;
   const upscaleDecision = detailBoostApplied
     ? "On-device adaptive detail recovery applied"
     : "Native optical resolution preserved";
   emit("detail", "done", 100);
 
-  // Stage 6: Tone-mapped finish, AgX-inspired highlight roll-off, vibrance & Bayer dither
+  // Stage 6: White-preserving Smart HDR roll-off, balanced color & Bayer dither
   emit("finish", "running", 45);
   await yieldFrame();
 
-  const shadowGain = scene.sceneProfile === "high_contrast_hdr" || isBacklit ? 0.22 : 0.11;
-  const localClarity = scene.sceneProfile === "low_light_neon" ? 0.18 : 0.26;
-  const vibAmt = scene.vibranceNeed * 0.22;
+  const isNightScene = scene.sceneProfile === "low_light_night" || scene.sceneProfile === "low_light_neon";
+  const isWarmGolden = scene.warmBias > 12;
+  const styleShadowDelta = style === "night" ? 0.30 : style === "portrait" ? 0.14 : style === "natural" ? -0.08 : style === "vivid" ? -0.06 : 0;
+  const styleVibDelta = style === "vivid" ? 0.22 : style === "portrait" ? 0.04 : style === "natural" ? -0.05 : 0;
+  const styleSharpMult = style === "crisp" ? 1.45 : style === "portrait" ? 0.82 : style === "natural" ? 0.86 : style === "vivid" ? 1.16 : 1.0;
+
+  const baseShadowEV = isNightScene
+    ? scene.lowLightNeed * 1.08 + 0.14
+    : scene.lowLightNeed > 0.15
+      ? scene.lowLightNeed * 0.90 + 0.10
+      : 0.10;
+  const shadowLiftEV = clamp(baseShadowEV + styleShadowDelta + userShadows * 0.78, 0.0, 1.32);
+  const globalLiftEV = scene.lowLightNeed > 0.18 ? clamp((scene.lowLightNeed - 0.14) * 0.62, 0, 0.48) : 0;
+  const knee = scene.sceneProfile === "high_key_daylight" ? 0.78 : isBacklit ? 0.66 : 0.74;
+  const shoulderStrength = scene.sceneProfile === "high_key_daylight" ? 0.12 : isBacklit ? 0.24 : 0.16;
+  const vibAmt = clamp(scene.vibranceNeed * 0.16 + styleVibDelta + userVib * 0.32, -0.28, 0.48);
+  const sharpGain = clamp((0.46 + scene.sharpenNeed * 0.40) * (detailBoostApplied ? 1.12 : 0.92) * styleSharpMult * (1 + userSharp * 0.85), 0.10, 2.0);
 
   let diffSum = 0;
   let changedPixels = 0;
@@ -441,43 +524,76 @@ export async function enhanceImageLocally(fileOrBlob, onProgress = null, { maxSi
       const d = i * 3;
       const o = i * 4;
 
-      const r0 = work[d];
-      const g0 = work[d + 1];
-      const b0 = work[d + 2];
-      const lum = luma[i];
-      const coarse = coarseLuma[i];
-      const fine = fineLuma[i];
+      const origL = linLum[i];
+      const bMacro = Math.max(macroBase[i], 0.0012);
+      const bMicro = Math.max(microBase[i], 0.0012);
       const sk = skinMask[i];
       const sky = skyMask[i];
       const fol = foliageMask[i];
 
-      let tLum = lum;
-      const shMask = (1 - smoothstep(0.08, 0.56, lum)) * (1 + sk * 0.65);
-      tLum += shadowGain * shMask * Math.sqrt(Math.max(0, lum)) * (1 - lum);
+      let outR = linR[i];
+      let outG = linG[i];
+      let outB = linB[i];
 
-      const lDelta = clamp(lum - coarse, -0.14, 0.14);
-      tLum += lDelta * localClarity * (1 - sk * 0.45) * (1 - fol * 0.28);
-
-      if (tLum > 0.72) {
-        const hi = (tLum - 0.72) / 0.28;
-        tLum = 0.72 + (hi / (1 + hi * 0.22)) * 0.28;
+      if (origL > 1e-5) {
+        const deepGuard = isNightScene ? smoothstep(0.0025, 0.024, bMacro) : smoothstep(0.009, 0.052, bMacro);
+        const shMask = Math.pow(1 - clamp01(bMacro / (isNightScene ? 0.48 : 0.34)), 1.85) * deepGuard;
+        let mapped = bMacro * Math.pow(2, globalLiftEV * deepGuard + shadowLiftEV * 0.72 * shMask);
+        if (isBacklit && sky > 0.1) {
+          mapped *= Math.pow(2, -0.16 * sky * smoothstep(0.50, 0.94, bMacro));
+        }
+        const mRatio = clamp(bMicro / bMacro, 0.4, 2.5);
+        const dRatio = clamp(origL / bMicro, 0.4, 2.5);
+        const mBoost = clamp(Math.pow(mRatio, 0.17 * (1 - sk * 0.35)), 0.88, 1.16);
+        const dBoost = clamp(Math.pow(dRatio, 0.18 * (1 - sk * 0.42) * (1 - sky * 0.7)), 0.88, 1.16);
+        let newL = mapped * mRatio * mBoost * dRatio * dBoost;
+        newL = clamp01(rollOffHighlight(newL, knee, shoulderStrength));
+        const ratio = clamp(newL / origL, isNightScene ? 0.76 : 0.72, isNightScene ? 2.08 : 2.35);
+        outR = linR[i] * ratio;
+        outG = linG[i] * ratio;
+        outB = linB[i] * ratio;
+        const peak = Math.max(outR, outG, outB);
+        if (peak > 0.94) {
+          const s = rollOffHighlight(peak, 0.94, 0.30) / peak;
+          outR *= s;
+          outG *= s;
+          outB *= s;
+        }
       }
 
-      const fDelta = clamp((lum - fine) * (scene.sharpenNeed * 1.15 + detailGain * 0.4), -0.075, 0.075);
-      tLum = clamp01(tLum + fDelta * (1 - sk * 0.55) * (1 - sky * 0.65));
+      let r = linToSrgb(clamp01(outR));
+      let g = linToSrgb(clamp01(outG));
+      let b = linToSrgb(clamp01(outB));
 
-      const ratio = lum > 0.002 ? tLum / lum : 1;
-      let r = lum > 0.002 ? r0 * ratio : tLum;
-      let g = lum > 0.002 ? g0 * ratio : tLum;
-      let b = lum > 0.002 ? b0 * ratio : tLum;
+      // Edge-aware anti-halo sharpening clamped strictly to local neighborhood bounds
+      const sLum = r * 0.2126 + g * 0.7152 + b * 0.0722;
+      const lN = y > 0 ? luma[i - width] : luma[i];
+      const lS = y < height - 1 ? luma[i + width] : luma[i];
+      const lW = x > 0 ? luma[i - 1] : luma[i];
+      const lE = x < width - 1 ? luma[i + 1] : luma[i];
+      const localMin = Math.min(luma[i], lN, lS, lW, lE);
+      const localMax = Math.max(luma[i], lN, lS, lW, lE);
+      const edgeContrast = localMax - localMin;
+      const noiseGate = 0.022 + clamp(scene.noiseLevel * 0.008, 0, 0.05);
+      const edgeMask = smoothstep(noiseGate, noiseGate * 2.8, edgeContrast);
+      const fDelta = clamp((luma[i] - fineLuma[i]) * sharpGain, -0.025, 0.022);
+      const sharpShift = fDelta * edgeMask * (1 - sk * 0.84) * (1 - sky * 0.92) * (1 - smoothstep(0.84, 0.96, sLum));
+      const clampedShift = clamp(
+        sharpShift,
+        localMin - luma[i] - 0.008,
+        localMax - luma[i] + 0.008,
+      );
+      r = clamp01(r + clampedShift);
+      g = clamp01(g + clampedShift);
+      b = clamp01(b + clampedShift);
 
-      const postLum = clamp01(r * 0.2126 + g * 0.7152 + b * 0.0722);
+      const postLum = r * 0.2126 + g * 0.7152 + b * 0.0722;
       const chroma = Math.max(r, g, b) - Math.min(r, g, b);
-      let satScale = 1 + vibAmt * (1 - clamp01(chroma * 1.35)) * (1 - sk * 0.68);
-      if (fol > 0.25) satScale *= 1 + fol * 0.06;
-      if (postLum > 0.62) {
-        const hiT = smoothstep(0.62, 0.98, postLum);
-        satScale *= 1 - hiT * hiT * 0.34;
+      let satScale = 1 + vibAmt * (1 - clamp01(chroma * 1.6)) * (1 - sk * 0.85) * (1 - fol * 0.45);
+      const desatStart = isWarmGolden ? 0.90 : 0.84;
+      if (postLum > desatStart) {
+        const hiT = smoothstep(desatStart, 0.99, postLum);
+        satScale *= 1 - hiT * hiT * (isWarmGolden ? 0.12 : 0.22);
       }
       r = clamp01(postLum + (r - postLum) * satScale);
       g = clamp01(postLum + (g - postLum) * satScale);

@@ -134,6 +134,8 @@ export async function buildSceneAndSkinMasks(rgbFloat, width, height, requestId)
   const skinMask = new Float32Array(pixelCount);
   let personLumSum = 0;
   let personCount = 0;
+  let skinLumSum = 0;
+  let skinCount = 0;
   let bgLumSum = 0;
   let bgCount = 0;
   let foliageCount = 0;
@@ -144,6 +146,10 @@ export async function buildSceneAndSkinMasks(rgbFloat, width, height, requestId)
     if (personMask[i] > 0.5) {
       personLumSum += lumGuide[i];
       personCount++;
+      if (skinMask[i] > 0.45) {
+        skinLumSum += lumGuide[i];
+        skinCount++;
+      }
     } else {
       bgLumSum += lumGuide[i];
       bgCount++;
@@ -156,9 +162,11 @@ export async function buildSceneAndSkinMasks(rgbFloat, width, height, requestId)
   const foliageCoverage = foliageCount / Math.max(1, pixelCount);
   const skyCoverage = skyCount / Math.max(1, pixelCount);
   const personMeanLum = personCount > 0 ? personLumSum / personCount : 0;
+  const skinMeanLum = skinCount > 40 ? skinLumSum / skinCount : personMeanLum;
   const bgMeanLum = bgCount > 0 ? bgLumSum / bgCount : 0;
   const isBacklitPortrait =
     personCoverage > 0.04 && bgMeanLum - personMeanLum > 0.11 && skyCoverage > 0.05;
+  const faceTrulyDark = skinMeanLum < 0.28 && bgMeanLum - skinMeanLum > 0.14;
 
   return {
     skyMask,
@@ -166,6 +174,15 @@ export async function buildSceneAndSkinMasks(rgbFloat, width, height, requestId)
     skinMask,
     foliageMask,
     skinColorMask,
-    sceneStats: { personCoverage, foliageCoverage, skyCoverage, isBacklitPortrait },
+    sceneStats: {
+      personCoverage,
+      foliageCoverage,
+      skyCoverage,
+      personMeanLum,
+      skinMeanLum,
+      bgMeanLum,
+      isBacklitPortrait,
+      faceTrulyDark,
+    },
   };
 }

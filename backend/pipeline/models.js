@@ -187,8 +187,8 @@ export async function applyResidualAtFullRes(
     }
     const rawLift = (outSum - inSum) / (n * 255);
     if (rawLift > 0) {
-      // Anchor up to 78% of excessive mean lift so midtones stay vibrant and never go darker
-      lumShift = Math.min(rawLift * 0.78, 0.085) * anchorExposure;
+      // Gently anchor excessive mean lift without ever darkening healthy midtones
+      lumShift = Math.min(rawLift * 0.55, 0.05) * anchorExposure;
     }
   }
 

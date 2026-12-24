@@ -53,30 +53,35 @@
     </nav>
   </header>
   <main class="shell" id="studio">
-    <input id="image-input" type="file" accept="image/jpeg,image/png,image/gif,image/webp">
+    <input id="image-input" type="file" accept="image/*">
+    <input id="camera-input" type="file" accept="image/*" capture="environment">
     <!-- Initial Editorial Split Hero -->
     <section class="hero-split" id="hero-split">
       <div class="hero-copy">
         <span class="kicker">Autonomous computational darkroom</span>
         <h1>Drop a photo. We handle the <em>optics.</em></h1>
         <p class="hero-lead">
-          No sliders or guessing. Drop any photo and the engine automatically diagnoses exposure, lighting warmth,
-          noise, foliage, skin, and sharpness — applying Local Laplacian tone mapping, edge-guided SegFormer masks,
-          OkLab/AgX highlight roll-off, and gated Real-ESRGAN recovery.
+          No sliders or guessing. Take a photo or upload from your library — the engine automatically calibrates exposure,
+          lighting warmth, noise, skin, foliage, and sharpness using edge-preserving Guided Filter tone mapping,
+          SegFormer subject masks, and luminous highlight roll-off.
         </p>
         <div class="hero-actions">
           <button class="btn btn-primary btn-lg" id="choose-button" type="button">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 16V4m0 0L7.5 8.5M12 4l4.5 4.5"></path><path d="M5 14v4.5A1.5 1.5 0 0 0 6.5 20h11a1.5 1.5 0 0 0 1.5-1.5V14"></path></svg>
             Choose a photo
           </button>
+          <button class="btn btn-secondary btn-lg" id="camera-button" type="button">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z"></path><circle cx="12" cy="13" r="3"></circle></svg>
+            Take photo
+          </button>
           <a class="btn btn-secondary btn-lg" href="/optics-lab/pipeline">Inspect Optics Lab</a>
         </div>
         <div class="meta-strip" aria-label="Supported image formats and limits">
           <span>JPG</span><span class="meta-sep" aria-hidden="true">·</span>
           <span>PNG</span><span class="meta-sep" aria-hidden="true">·</span>
-          <span>GIF</span><span class="meta-sep" aria-hidden="true">·</span>
           <span>WebP</span><span class="meta-sep" aria-hidden="true">·</span>
-          <span>Zero options · Auto-tuned per photo</span>
+          <span>HEIC/AVIF</span><span class="meta-sep" aria-hidden="true">·</span>
+          <span>Camera or Gallery</span>
         </div>
         <p class="error-msg" id="error-message" role="alert" aria-live="polite"></p>
       </div>
@@ -109,7 +114,10 @@
             <p class="file-name" id="file-name"></p>
             <p class="file-meta" id="file-size"></p>
           </div>
-          <button class="btn btn-secondary" id="change-button" type="button">Change photo</button>
+          <div style="display:flex;gap:10px;flex-wrap:wrap;">
+            <button class="btn btn-secondary" id="stage-camera-btn" type="button">Take photo</button>
+            <button class="btn btn-secondary" id="change-button" type="button">Change photo</button>
+          </div>
         </div>
       </div>
       <aside class="control-rail" id="enhancement-panel" aria-labelledby="enhancement-heading">
@@ -143,6 +151,47 @@
           </div>
         </div>
       </div>
+      <div class="style-controls-bar" aria-label="Photographic styles and fine adjustments">
+        <div class="style-chips" id="style-chips" role="group" aria-label="Photographic style presets">
+          <button class="style-chip" type="button" data-style="auto" aria-pressed="true">Auto HDR</button>
+          <button class="style-chip" type="button" data-style="natural" aria-pressed="false">Natural</button>
+          <button class="style-chip" type="button" data-style="crisp" aria-pressed="false">Crisp Detail</button>
+          <button class="style-chip" type="button" data-style="portrait" aria-pressed="false">Rich Portrait</button>
+          <button class="style-chip" type="button" data-style="night" aria-pressed="false">Night Clean</button>
+          <button class="style-chip" type="button" data-style="vivid" aria-pressed="false">Vibrant Cinema</button>
+        </div>
+        <details class="pro-drawer" id="pro-drawer">
+          <summary class="pro-drawer-toggle">Pro adjustments</summary>
+          <div class="pro-drawer-body">
+            <div class="pro-slider-grid">
+              <label class="pro-slider-field" for="adj-clean">
+                <span class="pro-slider-head"><span>Noise clean</span><output id="adj-clean-val" for="adj-clean">0</output></span>
+                <input class="pro-slider" id="adj-clean" type="range" min="-100" max="100" step="5" value="0">
+              </label>
+              <label class="pro-slider-field" for="adj-sharpness">
+                <span class="pro-slider-head"><span>PSF sharpness</span><output id="adj-sharpness-val" for="adj-sharpness">0</output></span>
+                <input class="pro-slider" id="adj-sharpness" type="range" min="-100" max="100" step="5" value="0">
+              </label>
+              <label class="pro-slider-field" for="adj-shadows">
+                <span class="pro-slider-head"><span>Shadows</span><output id="adj-shadows-val" for="adj-shadows">0</output></span>
+                <input class="pro-slider" id="adj-shadows" type="range" min="-100" max="100" step="5" value="0">
+              </label>
+              <label class="pro-slider-field" for="adj-vibrance">
+                <span class="pro-slider-head"><span>Vibrance</span><output id="adj-vibrance-val" for="adj-vibrance">0</output></span>
+                <input class="pro-slider" id="adj-vibrance" type="range" min="-100" max="100" step="5" value="0">
+              </label>
+              <label class="pro-slider-field" for="adj-dehaze">
+                <span class="pro-slider-head"><span>Dehaze</span><output id="adj-dehaze-val" for="adj-dehaze">0</output></span>
+                <input class="pro-slider" id="adj-dehaze" type="range" min="-100" max="100" step="5" value="0">
+              </label>
+            </div>
+            <div class="pro-drawer-actions">
+              <button class="btn btn-primary btn-sm" id="pro-apply-btn" type="button">Apply adjustments</button>
+              <button class="btn btn-secondary btn-sm" id="pro-reset-btn" type="button">Reset to Auto</button>
+            </div>
+          </div>
+        </details>
+      </div>
       <div class="split-viewer" id="split-viewer">
         <img class="split-img" id="split-before-image" alt="Original photo before enhancement">
         <div class="split-after-wrap" id="split-after-wrap">
@@ -170,12 +219,25 @@
           <figcaption>Enhanced</figcaption>
         </figure>
       </div>
+      <div class="analysis-panel" id="analysis-panel" hidden>
+        <div class="analysis-hist-wrap">
+          <div class="analysis-hist-head">
+            <span class="analysis-kicker">Luminance distribution</span>
+            <span class="analysis-legend">
+              <span class="legend-dot legend-orig"></span>Original
+              <span class="legend-dot legend-enh"></span>Enhanced
+            </span>
+          </div>
+          <canvas class="histogram-canvas" id="histogram-canvas" width="384" height="96" aria-label="Before and after luminance histogram"></canvas>
+        </div>
+        <div class="analysis-metrics-grid" id="analysis-metrics-grid"></div>
+      </div>
       <!-- Standalone Final Enhanced Photo at the end -->
       <div class="final-photo-section" id="final-photo-section">
         <div class="final-photo-header">
           <div>
             <h3 class="final-photo-title">Final enhanced photo</h3>
-            <p class="final-photo-sub">Click the photo to inspect full screen and flip between original and enhanced.</p>
+            <p class="final-photo-sub">Click the photo to zoom up to 4× and press Space to flip original vs enhanced.</p>
           </div>
           <button class="btn btn-secondary" id="inspect-full-btn" type="button">Inspect full screen</button>
         </div>
@@ -189,10 +251,17 @@
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m0 0 4-4m-4 4-4-4"></path><path d="M5 16v4h14v-4"></path></svg>
             Download JPEG (96%)
           </a>
+          <a class="btn btn-secondary btn-lg" id="download-webp" href="#" download>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m0 0 4-4m-4 4-4-4"></path><path d="M5 16v4h14v-4"></path></svg>
+            WebP (95%)
+          </a>
           <a class="btn btn-secondary btn-lg" id="download-png" href="#" download>
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m0 0 4-4m-4 4-4-4"></path><path d="M5 16v4h14v-4"></path></svg>
-            Download PNG
+            PNG
           </a>
+          <button class="btn btn-secondary btn-lg" id="copy-image-btn" type="button">Copy image</button>
+          <button class="btn btn-secondary btn-lg" id="download-card-btn" type="button">Comparison card</button>
+          <button class="btn btn-secondary btn-lg" id="take-another-btn" type="button">Take another</button>
           <button class="btn btn-secondary btn-lg" id="enhance-another-btn" type="button">Enhance another</button>
         </div>
       </div>
@@ -244,11 +313,18 @@
         <button class="segment-btn" id="lightbox-orig-btn" type="button" aria-pressed="false">Original</button>
         <button class="segment-btn" id="lightbox-enh-btn" type="button" aria-pressed="true">Enhanced</button>
       </div>
+      <div class="segmented-control segmented-control-compact" id="lightbox-zoom-group" role="group" aria-label="Inspection zoom level">
+        <button class="segment-btn" type="button" data-zoom="1" aria-pressed="true">1×</button>
+        <button class="segment-btn" type="button" data-zoom="2" aria-pressed="false">2×</button>
+        <button class="segment-btn" type="button" data-zoom="4" aria-pressed="false">4×</button>
+      </div>
       <button class="btn lightbox-close" id="lightbox-close" type="button" aria-label="Close full-screen viewer">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"></path></svg>
       </button>
     </div>
-    <img class="lightbox-image" id="lightbox-image" alt="">
+    <div class="lightbox-stage" id="lightbox-stage">
+      <img class="lightbox-image" id="lightbox-image" alt="">
+    </div>
     <p class="lightbox-caption" id="lightbox-caption"></p>
   </dialog>
   <script type="module" src="/frontend.js"></script>

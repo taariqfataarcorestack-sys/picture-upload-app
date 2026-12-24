@@ -53,7 +53,7 @@ export function buildTileWeights(tileH, tileW, y, x, height, width, overlap = TI
   return out;
 }
 
-function boxBlur1DPass(src, dst, width, height, radius) {
+export function boxBlur1DPass(src, dst, width, height, radius) {
   const r = Math.max(1, radius | 0);
   const win = r * 2 + 1;
   const inv = 1 / win;
@@ -165,6 +165,55 @@ export function edgeGuidedMaskSmooth(mask, lumGuide, width, height) {
       add(y1 * width + x1, 2);
       out[p] = acc / wSum;
     }
+  }
+  return out;
+}
+
+/**
+ * Fast O(N) edge-preserving Guided Filter (He, Sun & Tang) on single-channel Float32Array planes.
+ * Separates illumination/base from texture WITHOUT Gaussian halos across strong edges.
+ */
+export function guidedFilterGray(src, guide, width, height, radius, eps) {
+  const n = width * height;
+  const r = Math.max(1, Math.min(48, Math.round(radius)));
+
+  const meanI = new Float32Array(n);
+  const meanP = new Float32Array(n);
+  const corrI = new Float32Array(n);
+  const corrIP = new Float32Array(n);
+  const ii = new Float32Array(n);
+  const ip = new Float32Array(n);
+
+  for (let i = 0; i < n; i++) {
+    const g = guide[i];
+    const p = src[i];
+    ii[i] = g * g;
+    ip[i] = g * p;
+  }
+
+  boxBlur1DPass(guide, meanI, width, height, r);
+  boxBlur1DPass(src, meanP, width, height, r);
+  boxBlur1DPass(ii, corrI, width, height, r);
+  boxBlur1DPass(ip, corrIP, width, height, r);
+
+  const aBuf = ii; // reuse buffers to cut peak allocations
+  const bBuf = ip;
+  for (let i = 0; i < n; i++) {
+    const mI = meanI[i];
+    const mP = meanP[i];
+    const varI = Math.max(0, corrI[i] - mI * mI);
+    const covIP = corrIP[i] - mI * mP;
+    const a = covIP / (varI + eps);
+    aBuf[i] = a;
+    bBuf[i] = mP - a * mI;
+  }
+
+  boxBlur1DPass(aBuf, meanI, width, height, r);
+  boxBlur1DPass(bBuf, meanP, width, height, r);
+
+  const out = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    out[i] = meanI[i] * guide[i] + meanP[i];
   }
   return out;
 }

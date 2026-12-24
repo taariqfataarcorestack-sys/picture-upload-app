@@ -175,3 +175,48 @@ export async function runDetailRestoreStage(
     return null;
   }
 }
+
+/**
+ * Clean 2x optical super-resolution fallback (Lanczos3 + edge-directed anti-ringing sharpening)
+ * for low-res photos when Real-ESRGAN ONNX cannot load.
+ */
+export async function runOpticalSuperRes(workingFloat, width, height, targetW, targetH, notify) {
+  const inBytes = rgbFloatToBytes(workingFloat, width * height);
+  notify("detail", "running", 40);
+  await yieldEventLoop();
+  const upBuf = await sharp(inBytes, { raw: { width, height, channels: 3 } })
+    .resize(targetW, targetH, { fit: "fill", kernel: "lanczos3" })
+    .raw()
+    .toBuffer();
+
+  const outFloat = new Float32Array(targetW * targetH * 3);
+  for (let i = 0; i < outFloat.length; i++) outFloat[i] = upBuf[i] / 255;
+
+  // Mild 3x3 luminance edge-tightening clamped strictly to local bounds (zero halo ringing)
+  const n = targetW * targetH;
+  const lum = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    const d = i * 3;
+    lum[i] = outFloat[d] * 0.2126 + outFloat[d + 1] * 0.7152 + outFloat[d + 2] * 0.0722;
+  }
+  for (let y = 1; y < targetH - 1; y++) {
+    for (let x = 1; x < targetW - 1; x++) {
+      const p = y * targetW + x;
+      const c = lum[p];
+      const avg =
+        (lum[p - 1] + lum[p + 1] + lum[p - targetW] + lum[p + targetW]) * 0.25;
+      const diff = c - avg;
+      if (Math.abs(diff) < 0.008) continue;
+      const localMin = Math.min(c, lum[p - 1], lum[p + 1], lum[p - targetW], lum[p + targetW]);
+      const localMax = Math.max(c, lum[p - 1], lum[p + 1], lum[p - targetW], lum[p + targetW]);
+      const targetL = clamp(c + diff * 0.42, localMin, localMax);
+      const shift = targetL - c;
+      const d = p * 3;
+      outFloat[d] = clamp01(outFloat[d] + shift);
+      outFloat[d + 1] = clamp01(outFloat[d + 1] + shift);
+      outFloat[d + 2] = clamp01(outFloat[d + 2] + shift);
+    }
+  }
+  notify("detail", "running", 100);
+  return outFloat;
+}
