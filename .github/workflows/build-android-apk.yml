@@ -81,6 +81,31 @@ jobs:
       - name: Build web assets
         run: npm run build
 
+      - name: Ensure Android Gradle project
+        run: |
+          if [ ! -f android/settings.gradle ] || [ ! -f android/build.gradle ] || [ ! -f android/app/build.gradle ]; then
+            echo "Android Gradle project files missing in repo; generating via Capacitor..."
+            BACKUP_DIR="$(mktemp -d)"
+            if [ -d android ]; then
+              cp -a android "$BACKUP_DIR/android"
+              rm -rf android
+            fi
+            npx --no-install cap add android
+            if [ -d "$BACKUP_DIR/android/app/src/main/java" ]; then
+              cp -a "$BACKUP_DIR/android/app/src/main/java/." android/app/src/main/java/
+            fi
+            if [ -d "$BACKUP_DIR/android/app/src/main/res" ]; then
+              cp -a "$BACKUP_DIR/android/app/src/main/res/." android/app/src/main/res/
+            fi
+            if [ -f "$BACKUP_DIR/android/app/src/main/AndroidManifest.xml" ]; then
+              cp -a "$BACKUP_DIR/android/app/src/main/AndroidManifest.xml" android/app/src/main/AndroidManifest.xml
+            fi
+            if [ -f scripts/generate-android-icons.mjs ]; then
+              node scripts/generate-android-icons.mjs
+            fi
+            rm -rf "$BACKUP_DIR"
+          fi
+
       - name: Sync Capacitor Android project
         run: npx --no-install cap sync android
 
