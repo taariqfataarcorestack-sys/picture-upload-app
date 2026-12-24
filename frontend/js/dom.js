@@ -50,12 +50,16 @@ export const directorNote = document.querySelector("#director-note");
 export const proDrawer = document.querySelector("#pro-drawer");
 export const proApplyBtn = document.querySelector("#pro-apply-btn");
 export const proResetBtn = document.querySelector("#pro-reset-btn");
+export const stylePad = document.querySelector("#style-pad");
+export const stylePadDot = document.querySelector("#style-pad-dot");
+export const stylePadReadout = document.querySelector("#style-pad-readout");
 export const adjInputs = {
   clean: document.querySelector("#adj-clean"),
   sharpness: document.querySelector("#adj-sharpness"),
   shadows: document.querySelector("#adj-shadows"),
   vibrance: document.querySelector("#adj-vibrance"),
   dehaze: document.querySelector("#adj-dehaze"),
+  undertone: document.querySelector("#adj-undertone"),
 };
 export const adjOutputs = {
   clean: document.querySelector("#adj-clean-val"),
@@ -63,6 +67,7 @@ export const adjOutputs = {
   shadows: document.querySelector("#adj-shadows-val"),
   vibrance: document.querySelector("#adj-vibrance-val"),
   dehaze: document.querySelector("#adj-dehaze-val"),
+  undertone: document.querySelector("#adj-undertone-val"),
 };
 export const analysisPanel = document.querySelector("#analysis-panel");
 export const histogramCanvas = document.querySelector("#histogram-canvas");

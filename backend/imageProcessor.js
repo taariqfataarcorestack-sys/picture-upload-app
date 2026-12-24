@@ -297,8 +297,8 @@ export async function enhanceImage(imageBytes, requestId = "unknown", progressCa
 
   const summaryParts = [
     scene.profileLabel,
-    options.style !== "auto" ? options.styleLabel : scene.ambientWarmthPreserved ? "Ambient WB kept" : "Neutral WB",
-    dehazeInfo.dehazeApplied ? "Dehaze + Wavelet LTM + PSF" : "Wavelet LTM + PSF + AgX",
+    options.style !== "auto" ? options.styleLabel : scene.ambientWarmthPreserved ? "Ambient WB kept" : "Multi-zone WB",
+    dehazeInfo.dehazeApplied ? "Dehaze + Laplacian LTM + PSF" : "Laplacian LTM + PSF + AgX",
     scene.autoOutputScale !== "1x" && detailBoostApplied
       ? "Auto 2x restored"
       : detailBoostApplied

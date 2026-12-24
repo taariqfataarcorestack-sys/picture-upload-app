@@ -22,7 +22,7 @@ let currentBracketFiles = null;
 let selectionVersion = 0;
 let isProcessing = false;
 let currentStyle = "auto";
-let currentAdjustments = { clean: 0, sharpness: 0, shadows: 0, vibrance: 0, dehaze: 0 };
+let currentAdjustments = { clean: 0, sharpness: 0, shadows: 0, vibrance: 0, dehaze: 0, tone: 0, color: 0, undertone: 0 };
 let currentSummaryText = "";
 let autoDirectorEnabled = localStorage.getItem("ps_auto_director") === "1";
 if (dom.autoDirectorToggle) dom.autoDirectorToggle.checked = autoDirectorEnabled;
@@ -147,6 +147,17 @@ function syncStyleAndSliderUi() {
     if (!inputEl) continue;
     inputEl.value = String(currentAdjustments[key] ?? 0);
     if (dom.adjOutputs[key]) dom.adjOutputs[key].textContent = String(currentAdjustments[key] ?? 0);
+  }
+  const tone = Number(currentAdjustments.tone) || 0;
+  const color = Number(currentAdjustments.color) || 0;
+  if (dom.stylePadDot) {
+    const leftPct = 50 + (color / 100) * 44;
+    const topPct = 50 - (tone / 100) * 44;
+    dom.stylePadDot.style.left = `${leftPct}%`;
+    dom.stylePadDot.style.top = `${topPct}%`;
+  }
+  if (dom.stylePadReadout) {
+    dom.stylePadReadout.textContent = `Tone ${tone > 0 ? `+${tone}` : tone} · Color ${color > 0 ? `+${color}` : color}`;
   }
 }
 
@@ -275,6 +286,9 @@ async function runDirectorThenEnhance(runToken) {
         shadows: Number(recipe.adjustments?.shadows) || 0,
         vibrance: Number(recipe.adjustments?.vibrance) || 0,
         dehaze: Number(recipe.adjustments?.dehaze) || 0,
+        tone: currentAdjustments.tone || 0,
+        color: currentAdjustments.color || 0,
+        undertone: currentAdjustments.undertone || 0,
       };
       syncStyleAndSliderUi();
       if (dom.directorNote) {
@@ -331,8 +345,8 @@ async function applyEnhancement({ scrollToResult = true } = {}) {
         formData.append("ultraHdr", "1");
       } else {
         formData.append("file", currentFile, currentFile.name);
-        formData.append("adjustments", JSON.stringify(currentAdjustments));
       }
+      formData.append("adjustments", JSON.stringify(currentAdjustments));
       formData.append("style", currentStyle);
 
       let response = null;
@@ -557,8 +571,8 @@ dom.downloadUhdrBtn?.addEventListener("click", async () => {
       for (const f of currentBracketFiles) fd.append("files", f, f.name);
     } else {
       fd.append("file", currentFile, currentFile.name);
-      fd.append("adjustments", JSON.stringify(currentAdjustments));
     }
+    fd.append("adjustments", JSON.stringify(currentAdjustments));
     fd.append("style", currentStyle);
     fd.append("ultraHdr", "1");
     const resp = await fetch(apiUrl(isHdrStack ? "/api/enhance-hdr" : "/api/enhance"), { method: "POST", body: fd });
@@ -661,6 +675,43 @@ for (const [key, inputEl] of Object.entries(dom.adjInputs)) {
   });
 }
 
+let padDragging = false;
+function updatePadFromPointer(e) {
+  if (!dom.stylePad) return;
+  const rect = dom.stylePad.getBoundingClientRect();
+  const nx = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+  const ny = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
+  currentAdjustments.color = Math.round(((nx - 0.5) * 2) * 100 / 5) * 5;
+  currentAdjustments.tone = Math.round(((0.5 - ny) * 2) * 100 / 5) * 5;
+  syncStyleAndSliderUi();
+}
+dom.stylePad?.addEventListener("pointerdown", (e) => {
+  padDragging = true;
+  dom.stylePad.setPointerCapture?.(e.pointerId);
+  updatePadFromPointer(e);
+});
+dom.stylePad?.addEventListener("pointermove", (e) => {
+  if (!padDragging) return;
+  updatePadFromPointer(e);
+});
+dom.stylePad?.addEventListener("pointerup", () => { padDragging = false; });
+dom.stylePad?.addEventListener("pointercancel", () => { padDragging = false; });
+dom.stylePad?.addEventListener("dblclick", () => {
+  currentAdjustments.tone = 0;
+  currentAdjustments.color = 0;
+  syncStyleAndSliderUi();
+});
+dom.stylePad?.addEventListener("keydown", (e) => {
+  const step = e.shiftKey ? 20 : 10;
+  if (e.key === "ArrowLeft") currentAdjustments.color = Math.max(-100, currentAdjustments.color - step);
+  else if (e.key === "ArrowRight") currentAdjustments.color = Math.min(100, currentAdjustments.color + step);
+  else if (e.key === "ArrowUp") currentAdjustments.tone = Math.min(100, currentAdjustments.tone + step);
+  else if (e.key === "ArrowDown") currentAdjustments.tone = Math.max(-100, currentAdjustments.tone - step);
+  else return;
+  e.preventDefault();
+  syncStyleAndSliderUi();
+});
+
 dom.proApplyBtn?.addEventListener("click", () => {
   if (isProcessing || !currentFile) return;
   for (const [key, inputEl] of Object.entries(dom.adjInputs)) {
@@ -705,6 +756,9 @@ dom.aiDirectorBtn?.addEventListener("click", async () => {
       shadows: Number(recipe.adjustments?.shadows) || 0,
       vibrance: Number(recipe.adjustments?.vibrance) || 0,
       dehaze: Number(recipe.adjustments?.dehaze) || 0,
+      tone: currentAdjustments.tone || 0,
+      color: currentAdjustments.color || 0,
+      undertone: currentAdjustments.undertone || 0,
     };
     syncStyleAndSliderUi();
     if (dom.directorNote) {
@@ -729,7 +783,7 @@ dom.aiDirectorBtn?.addEventListener("click", async () => {
 dom.proResetBtn?.addEventListener("click", () => {
   if (isProcessing || !currentFile) return;
   currentStyle = "auto";
-  currentAdjustments = { clean: 0, sharpness: 0, shadows: 0, vibrance: 0, dehaze: 0 };
+  currentAdjustments = { clean: 0, sharpness: 0, shadows: 0, vibrance: 0, dehaze: 0, tone: 0, color: 0, undertone: 0 };
   syncStyleAndSliderUi();
   if (dom.directorNote) {
     dom.directorNote.hidden = true;

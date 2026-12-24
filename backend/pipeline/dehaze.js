@@ -34,6 +34,9 @@ export function normalizeEnhanceOptions(raw = {}) {
     shadows: clampAdj(rawAdj.shadows),
     vibrance: clampAdj(rawAdj.vibrance),
     dehaze: clampAdj(rawAdj.dehaze),
+    tone: clampAdj(rawAdj.tone),
+    color: clampAdj(rawAdj.color),
+    undertone: clampAdj(rawAdj.undertone),
   };
 
   const hasCustomAdjustments = Object.values(adjustments).some((v) => v !== 0);

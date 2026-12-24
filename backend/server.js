@@ -610,6 +610,16 @@ app.post("/api/enhance-hdr", (req, res) => {
     if (typeof req.body?.style === "string" && req.body.style.length <= 32) {
       rawOptions.style = req.body.style;
     }
+    if (typeof req.body?.adjustments === "string" && req.body.adjustments.length <= 768) {
+      try {
+        const parsed = JSON.parse(req.body.adjustments);
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+          rawOptions.adjustments = parsed;
+        }
+      } catch {
+        // Ignore malformed adjustments JSON
+      }
+    }
 
     try {
       const result = await runInProcessingSlot(
@@ -625,7 +635,8 @@ app.post("/api/enhance-hdr", (req, res) => {
             rawOptions,
           );
           enhanced.hdrFrames = fused.frameCount;
-          enhanced.autoSummary = `HDR ${fused.frameCount}-frame fusion | ${enhanced.autoSummary}`;
+          const deghostTag = fused.deghostPct > 0.2 ? ` · ${fused.deghostPct}% deghosted` : "";
+          enhanced.autoSummary = `HDR ${fused.frameCount}-frame MTB aligned${deghostTag} | ${enhanced.autoSummary}`;
           return enhanced;
         },
         { isBackground: false },

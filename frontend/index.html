@@ -167,29 +167,48 @@
         </div>
         <p class="director-note" id="director-note" role="status" aria-live="polite" hidden></p>
         <details class="pro-drawer" id="pro-drawer">
-          <summary class="pro-drawer-toggle">Pro adjustments</summary>
+          <summary class="pro-drawer-toggle">Photographic Style Pad &amp; Pro adjustments</summary>
           <div class="pro-drawer-body">
-            <div class="pro-slider-grid">
-              <label class="pro-slider-field" for="adj-clean">
-                <span class="pro-slider-head"><span>Noise clean</span><output id="adj-clean-val" for="adj-clean">0</output></span>
-                <input class="pro-slider" id="adj-clean" type="range" min="-100" max="100" step="5" value="0">
-              </label>
-              <label class="pro-slider-field" for="adj-sharpness">
-                <span class="pro-slider-head"><span>PSF sharpness</span><output id="adj-sharpness-val" for="adj-sharpness">0</output></span>
-                <input class="pro-slider" id="adj-sharpness" type="range" min="-100" max="100" step="5" value="0">
-              </label>
-              <label class="pro-slider-field" for="adj-shadows">
-                <span class="pro-slider-head"><span>Shadows</span><output id="adj-shadows-val" for="adj-shadows">0</output></span>
-                <input class="pro-slider" id="adj-shadows" type="range" min="-100" max="100" step="5" value="0">
-              </label>
-              <label class="pro-slider-field" for="adj-vibrance">
-                <span class="pro-slider-head"><span>Vibrance</span><output id="adj-vibrance-val" for="adj-vibrance">0</output></span>
-                <input class="pro-slider" id="adj-vibrance" type="range" min="-100" max="100" step="5" value="0">
-              </label>
-              <label class="pro-slider-field" for="adj-dehaze">
-                <span class="pro-slider-head"><span>Dehaze</span><output id="adj-dehaze-val" for="adj-dehaze">0</output></span>
-                <input class="pro-slider" id="adj-dehaze" type="range" min="-100" max="100" step="5" value="0">
-              </label>
+            <div class="style-pad-row">
+              <div class="style-pad-wrap">
+                <div class="style-pad" id="style-pad" role="application" tabindex="0" aria-label="Tone and Color style pad. Drag horizontally for Color and vertically for Tone. Double-click to reset.">
+                  <span class="style-pad-axis style-pad-top" aria-hidden="true">Airy</span>
+                  <span class="style-pad-axis style-pad-bottom" aria-hidden="true">Rich</span>
+                  <span class="style-pad-axis style-pad-left" aria-hidden="true">Muted</span>
+                  <span class="style-pad-axis style-pad-right" aria-hidden="true">Vivid</span>
+                  <span class="style-pad-dot" id="style-pad-dot" aria-hidden="true"></span>
+                </div>
+                <p class="style-pad-readout" id="style-pad-readout">Tone 0 · Color 0</p>
+              </div>
+              <div class="style-pad-side">
+                <label class="pro-slider-field" for="adj-undertone">
+                  <span class="pro-slider-head"><span>Skin / light undertone (Cool ↔ Amber)</span><output id="adj-undertone-val" for="adj-undertone">0</output></span>
+                  <input class="pro-slider" id="adj-undertone" type="range" min="-100" max="100" step="5" value="0">
+                </label>
+                <p class="style-pad-hint">Drag the pad or slide Undertone, then click Apply — shifts mood, tone, and sky/foliage richness while keeping natural skin protected.</p>
+                <div class="pro-slider-grid">
+                  <label class="pro-slider-field" for="adj-clean">
+                    <span class="pro-slider-head"><span>Noise clean</span><output id="adj-clean-val" for="adj-clean">0</output></span>
+                    <input class="pro-slider" id="adj-clean" type="range" min="-100" max="100" step="5" value="0">
+                  </label>
+                  <label class="pro-slider-field" for="adj-sharpness">
+                    <span class="pro-slider-head"><span>PSF sharpness</span><output id="adj-sharpness-val" for="adj-sharpness">0</output></span>
+                    <input class="pro-slider" id="adj-sharpness" type="range" min="-100" max="100" step="5" value="0">
+                  </label>
+                  <label class="pro-slider-field" for="adj-shadows">
+                    <span class="pro-slider-head"><span>Shadows</span><output id="adj-shadows-val" for="adj-shadows">0</output></span>
+                    <input class="pro-slider" id="adj-shadows" type="range" min="-100" max="100" step="5" value="0">
+                  </label>
+                  <label class="pro-slider-field" for="adj-vibrance">
+                    <span class="pro-slider-head"><span>Vibrance</span><output id="adj-vibrance-val" for="adj-vibrance">0</output></span>
+                    <input class="pro-slider" id="adj-vibrance" type="range" min="-100" max="100" step="5" value="0">
+                  </label>
+                  <label class="pro-slider-field" for="adj-dehaze">
+                    <span class="pro-slider-head"><span>Dehaze</span><output id="adj-dehaze-val" for="adj-dehaze">0</output></span>
+                    <input class="pro-slider" id="adj-dehaze" type="range" min="-100" max="100" step="5" value="0">
+                  </label>
+                </div>
+              </div>
             </div>
             <div class="pro-drawer-actions">
               <button class="btn btn-primary btn-sm" id="pro-apply-btn" type="button">Apply adjustments</button>

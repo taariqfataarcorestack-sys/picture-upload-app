@@ -81,17 +81,57 @@ export function finishLabAndDither(
     }
   }
 
-  // Step 6b: Clean Smart HDR semantic color balance (no muddy darkening or orange/yellow cast)
+  // Step 6b: Multi-Zone White Balance (sky / shadow / skin) + clean Smart HDR color balance
   const lab = rgbFloatToLab(workingFloat, pixelCount);
   const strC = Math.min(1.0, strength);
+  const userColor = (options?.adjustments?.color || 0) / 100; // -1 Muted .. +1 Rich
+  const userUndertone = (options?.adjustments?.undertone || 0) / 100; // -1 Cool/Rose .. +1 Amber/Golden
   const styleVibDelta = style === "vivid" ? 0.22 : style === "portrait" ? 0.04 : style === "natural" ? -0.05 : 0;
   const skyDepth = (style === "vivid" ? 0.036 : 0.022) * strC;
   const skyBoost = (style === "vivid" ? 0.16 : 0.09) * strC;
   const skyCoolB = (style === "vivid" ? -1.2 : -0.85) * strC;
-  const vibBoost = clamp(scene.vibranceNeed * 0.12 * strC + styleVibDelta + userVib * 0.34, -0.28, 0.50);
+  const vibBoost = clamp(scene.vibranceNeed * 0.12 * strC + styleVibDelta + userVib * 0.34 + userColor * 0.38, -0.52, 0.62);
   const skinWarmA = (style === "portrait" ? 0.28 : 0.16) * strC;
   const skinWarmB = (style === "portrait" ? 0.26 : 0.18) * strC;
   const hasPortrait = style === "portrait" || (Boolean(personMask) && scene.sceneProfile === "backlit_portrait");
+
+  // Measure per-zone color casts independently (multi-illuminant WB)
+  const zoneStride = Math.max(1, Math.floor(pixelCount / 36_000));
+  let skyBsum = 0, skyCnt = 0;
+  let shAsum = 0, shBsum = 0, shCnt = 0;
+  let skAsum = 0, skCnt = 0;
+  for (let i = 0; i < pixelCount; i += zoneStride) {
+    const idx = i * 3;
+    const L = lab[idx], a = lab[idx + 1], b = lab[idx + 2];
+    const ch = Math.hypot(a, b);
+    const sky = skyMask[i];
+    const fol = foliageMask[i];
+    const sk = Math.max(skinMask[i], personMask[i] * skinColorMask[i]);
+    if (sky > 0.45 && L > 45 && ch < 16) {
+      skyBsum += b;
+      skyCnt++;
+    } else if (L > 6 && L < 38 && sky < 0.25 && fol < 0.25 && sk < 0.25 && ch < 16) {
+      shAsum += a;
+      shBsum += b;
+      shCnt++;
+    } else if (sk > 0.45 && L > 22 && L < 88) {
+      skAsum += a;
+      skCnt++;
+    }
+  }
+  const isNightCool = scene.sceneProfile === "low_light_night" || scene.sceneProfile === "low_light_neon";
+  const skyNeutralB = !isWarmGolden && skyCnt > 60 && (skyBsum / skyCnt) > 1.4
+    ? -clamp(((skyBsum / skyCnt) - 1.0) * 0.52, 0, 3.0) * strC
+    : 0;
+  const shMeanA = shCnt > 80 ? shAsum / shCnt : 0;
+  const shMeanB = shCnt > 80 ? shBsum / shCnt : 0;
+  const shadowCorrA = !isNightCool && shMeanA < -2.2 ? clamp((-shMeanA - 1.4) * 0.35, 0, 2.0) * strC : 0;
+  const shadowCorrB = !isNightCool && shMeanB < -2.8 ? clamp((-shMeanB - 1.8) * 0.35, 0, 2.4) * strC : 0;
+  const skinCorrA = skCnt > 40 && (skAsum / skCnt) < 5.0 ? clamp((5.0 - (skAsum / skCnt)) * 0.28, 0, 1.5) * strC : 0;
+
+  // Photographic Style Undertone (keeps blacks anchored, shifts midtones/skin smoothly)
+  const utA = userUndertone * 1.4;
+  const utB = userUndertone * 4.2;
 
   const vigCx = width * 0.5;
   const vigCy = height * (hasPortrait ? 0.44 : 0.48);
@@ -137,14 +177,25 @@ export function finishLabAndDither(
     const foliageShiftA = -0.20 * foliage * smoothstep(12, 34, chroma) * strC;
     const foliageShiftB = -0.08 * foliage * smoothstep(16, 42, b) * strC;
 
+    // Multi-zone WB weights (smooth transitions, zero hard boundaries)
+    const neutralSkyW = sky * smoothstep(42, 68, L) * (1 - smoothstep(10, 22, chroma));
+    const shadowZoneW = smoothstep(6, 18, L) * (1 - smoothstep(28, 46, L)) * (1 - sky) * (1 - foliage * 0.75) * (1 - skin);
+    const utWeight = smoothstep(10, 32, L) * (1 - smoothstep(82, 97, L)) * (0.65 + 0.35 * skin);
+
+    const colorScale = clamp(1 + userColor * 0.24 * (1 - skin * 0.65), 0.52, 1.38);
     let outA =
-      a * (1 + vib) * (1 - skin) +
-      (a * 0.99 + skinWarmA) * skin +
-      foliageShiftA;
+      (a * (1 + vib) * colorScale) * (1 - skin) +
+      (a * 0.99 + skinWarmA + skinCorrA) * skin +
+      foliageShiftA +
+      shadowCorrA * shadowZoneW +
+      utA * utWeight;
     let outB =
-      (b * (1 + vib) + skyCoolB * skyActive * (1 - skin)) * (1 - skin) +
+      (b * (1 + vib) * colorScale + skyCoolB * skyActive * (1 - skin)) * (1 - skin) +
       (b * 0.99 + skinWarmB) * skin +
-      foliageShiftB;
+      foliageShiftB +
+      skyNeutralB * neutralSkyW +
+      shadowCorrB * shadowZoneW +
+      utB * utWeight;
 
     if (!labInSrgbGamut(newL, outA, outB)) {
       let lo = 0;
