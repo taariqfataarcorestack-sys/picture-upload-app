@@ -174,7 +174,8 @@ export async function applyResidualAtFullRes(
   const pixelCount = width * height;
   const { inputRgb, outputRgb, rw, rh, ow, oh } = modelResult;
 
-  // Measure the model's global luminance lift so well-exposed photos stay rich & unclipped.
+  // Measure the model's global luminance lift so well-exposed photos stay rich & unclipped
+  // without ever subtracting too much and darkening healthy midtones.
   let lumShift = 0;
   if (anchorExposure > 0) {
     const n = rw * rh;
@@ -186,7 +187,8 @@ export async function applyResidualAtFullRes(
     }
     const rawLift = (outSum - inSum) / (n * 255);
     if (rawLift > 0) {
-      lumShift = rawLift * anchorExposure;
+      // Anchor up to 78% of excessive mean lift so midtones stay vibrant and never go darker
+      lumShift = Math.min(rawLift * 0.78, 0.085) * anchorExposure;
     }
   }
 
@@ -217,21 +219,28 @@ export async function applyResidualAtFullRes(
       const minC = Math.min(r0, g0, b0);
       const lum = r0 * 0.2126 + g0 * 0.7152 + b0 * 0.0722;
       const chroma = maxC - minC;
-      // Strictly protect already-bright highlights (wedding dresses, skin speculars, glossy peppers)
-      const hiGuard = 1 - smoothstep(0.54, 0.88, maxC) * 0.84;
-      const satGuard = 1 - smoothstep(0.36, 0.82, chroma) * 0.45;
+      // Strictly protect bright highlights (wedding dresses, skin speculars, glossy peppers)
+      const hiGuard = 1 - smoothstep(0.58, 0.90, maxC) * 0.80;
+      const satGuard = 1 - smoothstep(0.38, 0.84, chroma) * 0.42;
       const dLum = dr * 0.2126 + dg * 0.7152 + db * 0.0722;
       if (dLum > 0) {
         localBlend *= hiGuard * satGuard;
+      } else {
+        // Prevent Retinexformer anchoring from darkening healthy midtones or crushing deep blacks
+        const midDarkGuard = 1 - smoothstep(0.18, 0.56, lum) * 0.65;
+        const blackGuard = smoothstep(0.02, 0.16, lum);
+        localBlend *= Math.min(midDarkGuard, blackGuard);
       }
-      // Keep deep blacks rich without crushing suits/hair into pure black
-      if (lum < 0.14 && dLum < 0) {
-        localBlend *= smoothstep(0.02, 0.14, lum) * 0.45;
-      }
-      // Compress extreme positive push so glossy reds/greens stay jewel-toned
-      dr = dr > 0 ? dr * (1 - smoothstep(0.10, 0.35, dr) * 0.55) : dr;
-      dg = dg > 0 ? dg * (1 - smoothstep(0.10, 0.35, dg) * 0.55) : dg;
-      db = db > 0 ? db * (1 - smoothstep(0.10, 0.35, db) * 0.55) : db;
+      // Compress extreme positive push so glossy reds/greens stay jewel-toned and never clip
+      dr = dr > 0 ? dr * (1 - smoothstep(0.10, 0.32, dr) * 0.52) : dr;
+      dg = dg > 0 ? dg * (1 - smoothstep(0.10, 0.32, dg) * 0.52) : dg;
+      db = db > 0 ? db * (1 - smoothstep(0.10, 0.32, db) * 0.52) : db;
+      // Softly preserve neutral hue balance on neural color shifts
+      const meanD = (dr + dg + db) / 3;
+      const chromaDamp = smoothstep(0.28, 0.68, chroma) * 0.38;
+      dr = meanD + (dr - meanD) * (1 - chromaDamp);
+      dg = meanD + (dg - meanD) * (1 - chromaDamp);
+      db = meanD + (db - meanD) * (1 - chromaDamp);
     }
     workingFloat[idx] = clamp01(r0 + dr * localBlend);
     workingFloat[idx + 1] = clamp01(g0 + dg * localBlend);

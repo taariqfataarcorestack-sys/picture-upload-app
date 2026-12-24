@@ -80,7 +80,7 @@ export function analyzeScene(rgb, width, height) {
       gradSum += g;
       gradCount++;
       gradSamples.push(g);
-      if (g < 8) {
+      if (g < 5.5) {
         lapSum += Math.abs(
           4 * c - lumAt(x - 1, y) - lumAt(x + 1, y) - lumAt(x, y - 1) - lumAt(x, y + 1),
         );
@@ -91,13 +91,14 @@ export function analyzeScene(rgb, width, height) {
 
   gradSamples.sort((a, b) => a - b);
   const p99Grad = gradSamples.length > 0 ? gradSamples[Math.floor(gradSamples.length * 0.99)] : 0;
-  const noiseLevel = lapCount > 20 ? lapSum / lapCount : 0;
+  const noiseLevel = lapCount > 24 ? lapSum / lapCount : 0;
   const avgGrad = gradSum / Math.max(1, gradCount);
 
-  // Measure warm/golden ambiance and neon/specular saturated highlights
+  // Measure warm/golden ambiance, neon/specular saturated highlights, and linear midtone energy
   let warmSum = 0;
   let neonCount = 0;
   let crushedCount = 0;
+  let linSum = 0;
   for (let i = 0; i < pixelCount; i += stride) {
     const idx = i * 3;
     const r = rgb[idx];
@@ -105,6 +106,8 @@ export function analyzeScene(rgb, width, height) {
     const b = rgb[idx + 2];
     const lum = r * 0.2126 + g * 0.7152 + b * 0.0722;
     const chroma = Math.max(r, g, b) - Math.min(r, g, b);
+    const l01 = lum / 255;
+    linSum += l01 <= 0.04045 ? l01 / 12.92 : Math.pow((l01 + 0.055) / 1.055, 2.4);
     if (lum > 45 && lum < 210) warmSum += r - b;
     if (lum > 185 && chroma > 58) neonCount++;
     if (lum <= 10) crushedCount++;
@@ -112,9 +115,10 @@ export function analyzeScene(rgb, width, height) {
   const warmBias = warmSum / Math.max(1, total);
   const neonPct = neonCount / Math.max(1, total);
   const crushedPct = crushedCount / Math.max(1, total);
+  const meanLinear = linSum / Math.max(1, total);
 
   // Illuminant-intent white balance: neutralizes green/magenta cast while preserving
-  // ~35% of authentic golden-hour or warm tungsten atmosphere (Optics Lab upgrade).
+  // authentic golden-hour or warm tungsten atmosphere.
   let wbGains = [1, 1, 1];
   let ambientWarmthPreserved = false;
   if (neutralCount > Math.max(120, total * 0.08)) {
@@ -122,10 +126,10 @@ export function analyzeScene(rgb, width, height) {
     const avgG = neutralG / neutralCount;
     const avgB = neutralB / neutralCount;
     const gray = (avgR + avgG + avgB) / 3;
-    const isWarmScene = warmBias > 9 || avgR > avgB * 1.09;
+    const isWarmScene = warmBias > 8 || avgR > avgB * 1.08;
     ambientWarmthPreserved = isWarmScene;
-    const rbBlend = isWarmScene ? 0.14 : 0.28; // keep natural amber warmth intact
-    const gBlend = 0.34; // always clean ugly fluorescent green/magenta tint
+    const rbBlend = isWarmScene ? 0.12 : 0.24; // keep natural amber warmth intact
+    const gBlend = 0.30; // clean subtle fluorescent green/magenta tint
     wbGains = [
       clamp(1 + (gray / Math.max(1, avgR) - 1) * rbBlend, 0.96, 1.05),
       clamp(1 + (gray / Math.max(1, avgG) - 1) * gBlend, 0.96, 1.04),
@@ -133,10 +137,16 @@ export function analyzeScene(rgb, width, height) {
     ];
   }
 
-  // Zero-DCE++ is strictly gated to genuinely dark/underexposed images
-  const lowLightNeed = p50 < 88 ? clamp((88 - p50) / 56, 0, 1) : 0;
-  const vibranceNeed = clamp(1 - (meanChroma - 22) / 52, 0.12, 0.85);
-  const sharpenNeed = clamp(1 - (avgGrad - 6) / 22, 0.18, 0.88);
+  // Distinguish intentional moody night scenes (bright practical lights/neon + deep shadows)
+  // from genuinely flat underexposed scenes so night skies never wash out to daylight gray.
+  const isIntentionalNight = p50 < 68 && p98 > 145;
+  const lowLightNeed =
+    p50 < 82
+      ? clamp(((82 - p50) / 56) * (isIntentionalNight ? 0.56 : 1.0), 0, isIntentionalNight ? 0.48 : 1.0)
+      : 0;
+  const highlightNeed = clamp(clippedPct * 4.5 + (p98 > 236 ? (p98 - 236) / 28 : 0), 0, 1);
+  const vibranceNeed = clamp(1 - (meanChroma - 20) / 40, 0.0, 0.65);
+  const sharpenNeed = clamp(1 - (avgGrad - 5) / 26, 0.32, 0.95);
   const p25 = percentile(0.25);
   const p75 = percentile(0.75);
   const longSide = Math.max(width, height);
@@ -144,13 +154,13 @@ export function analyzeScene(rgb, width, height) {
   // Automatic scene classification (no manual user presets required)
   let sceneProfile = "balanced_scene";
   let profileLabel = "Balanced Daylight";
-  if (lowLightNeed > 0.28 || p50 < 72) {
-    sceneProfile = neonPct > 0.008 ? "low_light_neon" : "low_light_night";
+  if (lowLightNeed > 0.22 || p50 < 72) {
+    sceneProfile = neonPct > 0.008 || isIntentionalNight ? "low_light_neon" : "low_light_night";
     profileLabel = neonPct > 0.008 ? "Night Neon" : "Low-Light Scene";
   } else if (p98 > 235 && p10 < 34 && (p90 - p10) > 155) {
     sceneProfile = "high_contrast_hdr";
     profileLabel = "High-Contrast HDR";
-  } else if (meanChroma > 54) {
+  } else if (meanChroma > 50) {
     sceneProfile = "vivid_subject";
     profileLabel = "Vivid Color Scene";
   } else if (p50 > 156 && crushedPct < 0.02) {
@@ -159,12 +169,12 @@ export function analyzeScene(rgb, width, height) {
   }
 
   // Dynamic enhancement strength calibrated per scene for crisp medium-format depth
-  // without chalky highlights or waxy smoothing.
-  let autoStrength = 0.78;
-  if (sceneProfile === "low_light_night" || sceneProfile === "low_light_neon") autoStrength = 0.90;
-  else if (sceneProfile === "high_contrast_hdr") autoStrength = 0.84;
-  else if (sceneProfile === "vivid_subject") autoStrength = 0.64;
-  else if (sceneProfile === "high_key_daylight") autoStrength = 0.58;
+  // without chalky highlights, darkened midtones, or waxy smoothing.
+  let autoStrength = 0.80;
+  if (sceneProfile === "low_light_night" || sceneProfile === "low_light_neon") autoStrength = 0.74;
+  else if (sceneProfile === "high_contrast_hdr") autoStrength = 0.86;
+  else if (sceneProfile === "vivid_subject") autoStrength = 0.72;
+  else if (sceneProfile === "high_key_daylight") autoStrength = 0.66;
 
   // Automatic Real-ESRGAN resolution & detail restoration policy:
   // Only upscale genuinely small images (<= 900px) when the model is verified healthy.
@@ -191,6 +201,7 @@ export function analyzeScene(rgb, width, height) {
     p90,
     p98,
     dynamicRange: p90 - p10,
+    meanLinear,
     meanChroma,
     warmBias,
     neonPct,
@@ -202,6 +213,8 @@ export function analyzeScene(rgb, width, height) {
     wbGains,
     ambientWarmthPreserved,
     lowLightNeed,
+    isIntentionalNight,
+    highlightNeed,
     vibranceNeed,
     sharpenNeed,
     sceneProfile,

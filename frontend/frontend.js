@@ -274,43 +274,10 @@ async function handleNativeDownload(event, blob, fallbackName, mimeType) {
   }
 }
 
-async function blobToDataUrl(blob) {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onloadend = () => resolve(reader.result);
-    reader.onerror = () => reject(new Error("Could not read image data."));
-    reader.readAsDataURL(blob);
-  });
-}
-
-async function handleNativeDownload(event, blob, fallbackName, mimeType) {
-  const bridge = window.PictureStudioBridge;
-  if (!bridge || typeof bridge.saveImage !== "function" || !blob) return;
-  event.preventDefault();
-  try {
-    const dataUrl = await blobToDataUrl(blob);
-    const saved = bridge.saveImage(dataUrl, fallbackName, mimeType);
-    setProcessingStatus(
-      saved ? `Saved ${fallbackName} to Pictures/Picture Studio.` : "Couldn't save photo to Gallery.",
-      saved ? 100 : null,
-      !saved,
-    );
-  } catch {
-    setProcessingStatus("Couldn't save photo to Gallery.", null, true);
-  }
-}
-
 dom.headerUploadBtn.addEventListener("click", openPicker);
 dom.chooseButton.addEventListener("click", openPicker);
 dom.changeButton.addEventListener("click", openPicker);
 dom.enhanceAnotherBtn.addEventListener("click", openPicker);
-
-dom.downloadJpegLink.addEventListener("click", (event) => {
-  handleNativeDownload(event, currentEnhancedJpegBlob, dom.downloadJpegLink.download || "picture-enhanced.jpg", "image/jpeg");
-});
-dom.downloadPngLink.addEventListener("click", (event) => {
-  handleNativeDownload(event, currentEnhancedPngBlob, dom.downloadPngLink.download || "picture-enhanced.png", "image/png");
-});
 
 dom.downloadJpegLink.addEventListener("click", (event) => {
   handleNativeDownload(event, currentEnhancedJpegBlob, dom.downloadJpegLink.download || "picture-enhanced.jpg", "image/jpeg");

@@ -35,13 +35,17 @@ export async function runLowLightStage(origRgb, workingFloat, width, height, sce
     workingFloat[idx + 2] = clamp01((origRgb[idx + 2] / 255) * (1 + (wbB - 1) * wbStrength));
   }
 
-  if (scene.lowLightNeed > 0.05 && fs.existsSync(ZERO_DCE_MODEL_PATH)) {
+  if (scene.lowLightNeed > 0.08 && fs.existsSync(ZERO_DCE_MODEL_PATH)) {
     try {
       const wbBytes = rgbFloatToBytes(workingFloat, pixelCount);
       const res = await runRgbNetResized(ZERO_DCE_MODEL_PATH, wbBytes, width, height, 384, 16);
-      // Keep blend restrained so shadows open cleanly without lifting moody night skies
-      const dceBlend = clamp(scene.lowLightNeed * 0.24 * strength, 0, 0.34);
-      await applyResidualAtFullRes(workingFloat, width, height, res, dceBlend);
+      // Restrained curve lift: keeps moody rainy-night skies & dark coats velvety deep
+      const nightCap = scene.isIntentionalNight ? 0.15 : 0.28;
+      const dceBlend = clamp(scene.lowLightNeed * 0.20 * strength, 0, nightCap);
+      await applyResidualAtFullRes(workingFloat, width, height, res, dceBlend, {
+        anchorExposure: scene.isIntentionalNight ? 0.42 : 0.15,
+        protectSaturated: true,
+      });
     } catch (error) {
       console.warn(`[${requestId}] Zero-DCE++ fallback:`, error?.message || error);
     }
@@ -61,9 +65,9 @@ export async function denoiseChromaFirst(rgbFloat, width, height, scene, notify)
   const accB = new Float32Array(pixelCount);
   const wSum = new Float32Array(pixelCount);
 
-  const cSigma = clamp(3.2 + scene.noiseLevel * 1.4, 3.2, 10.5);
+  const cSigma = clamp(2.6 + scene.noiseLevel * 1.15, 2.6, 9.2);
   const cDenom = 2 * cSigma * cSigma;
-  const chromaBlend = clamp(0.32 + scene.noiseLevel * 0.08, 0.32, 0.78);
+  const chromaBlend = clamp(0.18 + scene.noiseLevel * 0.075, 0.18, 0.72);
 
   let tileNumber = 0;
   for (const sy of startsY) {
@@ -164,14 +168,13 @@ export async function runRetinexformerStage(workingFloat, width, height, scene, 
       RETINEX_BORDER_PAD,
     );
 
-    // Dark photos (p50 < 85) get substantial FiveK shadow lift (anchorExposure ~ 0).
-    // Well-exposed/bright photos (p50 >= 115) fully anchor exposure (1.0) and dial back blend
-    // so skin, white fabric, and glossy reds/greens stay rich and unclipped.
-    const wellExposed = smoothstep(82, 118, scene.p50);
-    const anchorExposure = wellExposed * 1.0;
-    const satSceneFactor = 1 - smoothstep(38, 82, scene.meanChroma) * 0.34;
-    const expBlendFactor = 1 - wellExposed * 0.32;
-    const blend = clamp(strength * 0.68 * satSceneFactor * expBlendFactor, 0.22, 0.78);
+    // Dark underexposed photos get substantial shadow lift; intentional night/neon scenes keep deep blacks.
+    // Well-exposed/bright photos anchor excessive lift gently so midtones never go darker.
+    const wellExposed = smoothstep(80, 114, scene.p50);
+    const anchorExposure = scene.isIntentionalNight ? 0.68 : wellExposed * 0.76;
+    const satSceneFactor = 1 - smoothstep(40, 82, scene.meanChroma) * 0.42;
+    const expBlendFactor = scene.isIntentionalNight ? 0.56 : 1 - wellExposed * 0.30;
+    const blend = clamp(strength * 0.64 * satSceneFactor * expBlendFactor, 0.20, 0.70);
 
     await applyResidualAtFullRes(workingFloat, width, height, res, blend, {
       anchorExposure,

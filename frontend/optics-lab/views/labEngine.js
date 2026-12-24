@@ -1,7 +1,5 @@
 import { enhanceImageLocally } from "../../js/localEngine.js";
 import { apiUrl, hasBackendApi, resolveSceneSrc } from "../../js/runtime.js";
-import { enhanceImageLocally } from "../../js/localEngine.js";
-import { apiUrl, hasBackendApi, resolveSceneSrc } from "../../js/runtime.js";
 import { computeImageMetrics } from "../utils/imagePipeline.js";
 import { SAMPLE_SCENES } from "../data/pipelineData.js";
 import { state } from "../state.js";
